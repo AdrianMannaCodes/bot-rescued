@@ -6,6 +6,30 @@
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES"
       buildArchitectures = "Automatic">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Run Script"
+               scriptText = "PY=&quot;/Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14&quot;&#10;&#10;# Check syntax errors across all .py files in your project and format for Xcode&#10;find &quot;$SRCROOT&quot; -name &quot;*.py&quot; | while read -r file; do&#10;    &quot;$PY&quot; -m py_compile &quot;$file&quot; 2&gt;&amp;1 | sed -E &quot;s|File \&quot;([^\&quot;]+)\&quot;, line ([0-9]+)|\\1:\\2: error: SyntaxError|&quot;&#10;done&#10;">
+            </ActionContent>
+         </ExecutionAction>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Run Script"
+               scriptText = "PY=&quot;/Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14&quot;&#10;for f in &quot;$SRCROOT&quot;/MyTool/*.py &quot;$SRCROOT&quot;/MyTool/*/*.py; do&#10;    [ -f &quot;$f&quot; ] &amp;&amp; &quot;$PY&quot; -m py_compile &quot;$f&quot; 2&gt;&amp;1&#10;done | sed -E &apos;s|File &quot;([^&quot;]+)&quot;, line ([0-9]+)|\1:\2: error: SyntaxError|&apos;&#10;&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "000000000000000100000000"
+                     BuildableName = "MyTool"
+                     ReferencedContainer = "container:Untitled Project.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
