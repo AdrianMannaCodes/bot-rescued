@@ -1,5 +1,5 @@
 import sys
-import urllib.request
+from urllib.request import urlopen
 
 from pathlib import Path
 
@@ -39,7 +39,7 @@ async def register_handlers(bot: Bot):
             m.answer("Executing"))
     bot.on.message(regex=r"/weather ([A-Z]?[a-z]{2,16})")(
         lambda m, match: m.answer(
-            urllib.request.urlopen(f"https://wttr.in/{match.group(1)}?format=3").read().decode("utf-8").strip()
+            urlopen(f"https://wttr.in/{match.group(1)}?format=3").read().decode("utf-8").strip()
         )
     )
     bot.on.message(text="calc")(
