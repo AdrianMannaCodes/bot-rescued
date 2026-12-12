@@ -45,8 +45,9 @@ async def register_handlers(bot: Bot):
             if search(r"(join|spam|advertisement|https://)")
             else None
     )
-    bot.on.message(func=lambda m: bool(search(r"[bб][aа][nн]", m.text or "", IGNORECASE)))(
-        lambda m: create_task(m.answer("Your message contains dishonorable content."))
+    bot.on.message(func=lambda m: bool(search(r"\s?([bб][aа][nн])\s?", m.text or "", IGNORECASE)))(
+        lambda m:
+            create_task(m.answer("Your message contains dishonorable content."))
     )
     bot.on.message()(
         lambda m: (
