@@ -63,6 +63,6 @@ async def register_handlers(bot: Bot):
     bot.on.message()(
         lambda m:
             m.reply(f"Result: {eval(sub(r'/calc\s?', '', m.text))})")
-            if search(r"^/calc (\d(\.\d+)*)+[+\-*/](\d(\.\d)*)+([+\-*/](\d(\.\d)*)+)*$", m.text or "")
+            if search(r"^/calc (\d(\.\d+)*)+[+\-*/](\d(\.\d)*)+([\+\-\*/](\d(\.\d)*)+)*$", m.text or "")
             else None
     )
