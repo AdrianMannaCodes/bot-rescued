@@ -7,6 +7,7 @@ from vkbottle import Bot, Keyboard, Text, KeyboardButtonColor
 from vkbottle.bot import Message
 import bot_text
 from utils.logger import logger
+from asyncio import create_task
 
 async def register_handlers(bot: Bot):
     kb = Keyboard(one_time=True, inline=False)
@@ -27,19 +28,29 @@ async def register_handlers(bot: Bot):
     
     bot.on.message(text="menu")(
         lambda m:
-            m.answer("Panel of controls", keyboard=main))
+            create_task(
+            m.answer("Panel of controls", keyboard=main)
+            )
     bot.on.message(text="guidelines")(
         lambda m:
-            m.answer("No spam and advertisements"))
+            create_task(
+            m.answer("No spam and advertisements")
+            )
     bot.on.message(text="help")(
         lambda m:
-            m.answer("Tap the start button to launch the bot"))
+            create_task(
+            m.answer("Tap the start button to launch the bot")
+            )
     bot.on.message(text="start")(
         lambda m:
-            m.answer("Executing"))
+            create_task(
+            m.answer("Executing")
+            )
     bot.on.message(regex=r"/weather ([A-Z]?[a-z]{2,16})")(
         lambda m, match: m.answer(
-            urlopen(f"https://wttr.in/{match.group(1)}?format=3").read().decode("utf-8").strip()
+            create_task(
+            m.answer(urlopen(f"https://wttr.in/{match.group(1)}?format=3").read().decode("utf-8").strip())
+            )
         )
     )
     bot.on.message(text="calc")(
