@@ -13,22 +13,28 @@ from utils.logger import logger
 
 async def register_handlers(bot: Bot):
     bot.on.message(command="start")(
-        lambda m: (logger.info(f"User {m.from_id}: called /start"), create_task(m.answer(bot_text.start)))[1]
+        lambda m:
+            (logger.info(f"User {m.from_id}: called /start"), create_task(m.answer(bot_text.start)))[1]
     )
     bot.on.message(command="start2")(
-        lambda m: (logger.info(f"User {m.from_id}: called /start2"), create_task(m.answer(bot_text.start2)))[1]
+        lambda m:
+            (logger.info(f"User {m.from_id}: called /start2"), create_task(m.answer(bot_text.start2)))[1]
     )
     bot.on.message(command="help")(
-        lambda m: (logger.info(f"User {m.from_id}: called /help"), create_task(m.answer(bot_text.help)))[1]
+        lambda m:
+            (logger.info(f"User {m.from_id}: called /help"), create_task(m.answer(bot_text.help)))[1]
     )
     bot.on.message(text=["start", "help", "echo"])(
-        lambda m: create_task(m.answer("Hello, I am a bot. How can I assist you? Use /help to see available commands."))
+        lambda m:
+            create_task(m.answer("Hello, I am a bot. How can I assist you? Use /help to see available commands."))
     )
     bot.on.message(payload={"action": "help"})(
-        lambda m: create_task(m.reply("Here are the available commands: /start, /help"))
+        lambda m:
+            create_task(m.reply("Here are the available commands: /start, /help"))
     )
     bot.on.message(action="chat_invite_user")(
-        lambda m: create_task(m.answer("You have been invited to the chat. Welcome!"))
+        lambda m:
+            create_task(m.answer("You have been invited to the chat. Welcome!"))
     )
 
     @bot.on.message(payload={"action": "rus"})
