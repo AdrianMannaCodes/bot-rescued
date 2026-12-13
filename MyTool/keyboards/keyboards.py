@@ -26,26 +26,24 @@ async def register_handlers(bot: Bot):
     
     main = kb.get_json()
     
-    bot.on.message(text="menu")(
-        lambda m:
-            create_task(
-            m.answer("Panel of controls", keyboard=main)
-            )
     bot.on.message(text="guidelines")(
         lambda m:
             create_task(
             m.answer("No spam and advertisements")
             )
+    )
     bot.on.message(text="help")(
         lambda m:
             create_task(
             m.answer("Tap the start button to launch the bot")
             )
+    )
     bot.on.message(text="start")(
         lambda m:
             create_task(
             m.answer("Executing")
             )
+    )
     bot.on.message(regex=r"/weather ([A-Z]?[a-z]{2,16})")(
         lambda m, match: m.answer(
             create_task(

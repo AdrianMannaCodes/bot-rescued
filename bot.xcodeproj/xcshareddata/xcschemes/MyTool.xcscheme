@@ -41,15 +41,35 @@
       allowLocationSimulation = "YES"
       viewDebuggingEnabled = "No"
       queueDebuggingEnabled = "No">
-      <BuildableProductRunnable
-         runnableDebuggingMode = "0">
+      <PathRunnable
+         runnableDebuggingMode = "0"
+         FilePath = "/Users/adrianmanna/custom-python314/bin/python3.16">
+      </PathRunnable>
+      <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "000000000000000100000000"
             BuildableName = "MyTool"
             ReferencedContainer = "container:bot.xcodeproj">
          </BuildableReference>
-      </BuildableProductRunnable>
+      </MacroExpansion>
+      <CommandLineArguments>
+         <CommandLineArgument
+            argument = "$(SRCROOT)/main.py"
+            isEnabled = "YES">
+         </CommandLineArgument>
+         <CommandLineArgument
+            argument = "/Users/adrianmanna/Desktop/bot/MyTool/main.py"
+            isEnabled = "YES">
+         </CommandLineArgument>
+      </CommandLineArguments>
+      <EnvironmentVariables>
+         <EnvironmentVariable
+            key = "myToken"
+            value = "vk1.a.6rxeSltTdQmtu3DFnN050dW2rZSVe1QDJXCdnvY1r2HIrVNhWC1Vw_R5ZrxfCoBPeW1nmPChDQAtFhBwjLwN3poTYCwOJa557qoYDxsIVVrNHtjdEstK9cXgYe3c_kn3Fn6ByUQcVVE0WGocLT9no2cwfocDdSfeMsPeuGaSk4ol_lF5NxUxEJcEBVCw4mg50hlEELcyEaWNI8RBbOQetQ"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+      </EnvironmentVariables>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"
