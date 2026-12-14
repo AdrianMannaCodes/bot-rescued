@@ -13,7 +13,7 @@ async def saveMethodica():
     # await start.register_handlers(bot)
     # await states.register_handlers(bot)
     await keyboards.register_handlers(bot)
-    logger.info('Integrated ~/Desktop/bot/handlers successfully')
+    logger.info('Integrated ~/Desktop/bot/MyTool/handlers successfully')
     await bot.run_polling()
 if __name__ == '__main__':
     import asyncio
