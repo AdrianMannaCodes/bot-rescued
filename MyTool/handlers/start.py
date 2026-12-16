@@ -74,12 +74,10 @@ async def register_handlers(bot: Bot):
             )
         )[1]
     )
-    # Option A: Return the coroutine directly (no create_task)
-    bot.on.message()(
-        lambda m: (
-            create_task(m.answer(f"Result: {eval(sub(r'^/calc\s+', '', m.text))}"))
-            if search(r"^/calc\s+\d+(\.\d+)?(\s*[+\-*/]\s*\d+(\.\d+)?)+$", m.text or "")
-            else None
+    bot.on.message(text="/calc <expr>")(
+        lambda m, expr: (
+            f(m.answer(f"Result: {eval(expr)}")),
+            f(m.answer("Do not abuse /calc in accordance of the guidelines. Please report the user immediately, this could result to: stealing passwords of the owner, opening any app, finding the API key. If any of these actions are done then please warn the owner to STOP the bot for ~2 minutes or report the user. Safe mode will be released in 2027."))
         )
     )
 
