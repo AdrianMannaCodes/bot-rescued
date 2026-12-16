@@ -74,10 +74,13 @@ async def register_handlers(bot: Bot):
             )
         )[1]
     )
+    # Option A: Return the coroutine directly (no create_task)
     bot.on.message()(
         lambda m: (
-            create_task(m.reply(f"Result: {eval(sub(r'^/calc\s+', '', m.text))}"))
-            if search(r"^/calc\s+\d+(\.\d+)?([+\-*/]\d+(\.\d+)?)+$", m.text or "")
+            create_task(m.answer(f"Result: {eval(sub(r'^/calc\s+', '', m.text))}"))
+            if search(r"^/calc\s+\d+(\.\d+)?(\s*[+\-*/]\s*\d+(\.\d+)?)+$", m.text or "")
             else None
         )
     )
+
+
