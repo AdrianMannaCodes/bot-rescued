@@ -10,7 +10,7 @@ async def saveMethodica():
     bot = Bot(token=myToken)
     logger.info(f'Bot launched. If the PC is turned off or the proccess is paused, you can launch the project for the rest to use. Testing env... {x}')
     # await echo.register_handlers(bot)
-    # await start.register_handlers(bot)
+    await start.registerhandlers(bot)
     # await states.register_handlers(bot)
     # await keyboards.register_handlers(bot)
     await project.registerhandlers(bot)

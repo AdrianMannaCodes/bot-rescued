@@ -16,22 +16,16 @@ async def registerhandlers(bot: Bot):
         lambda m:
             f(m.answer("Panel of controls. Pick a command. Don't spam", keyboard=mainkb))
     )
-    bot.on.message()(
+    bot.on.message(func=lambda m: (m.get_payload_json() or {}).get("action") == "category")(
         lambda m: (
             f(m.answer("You are in the waitlist. Coming soon. Advanced functions WIP"))
-            if (category := p.get("value")) == "games"
+            if (category := (m.get_payload_json() or {}).get("value")) == "games"
             else (
-                f(m.answer("Pick a subject (WIP). Advanced functions WIP"))
-                if category == "education"
-                else (
-                    f(m.answer("Advanced functions WIP."))
-                    if category == "podcast"
-                    else None
-                )
+            f(m.answer("Pick a subject (WIP). Advanced functions WIP"))
+            if category == "education"
+            else f(m.answer("Advanced functions WIP."))
             )
         )
-        if (p := m.get_payload_json() or {}).get("action") == "category"
-        else None
     )
     
     
