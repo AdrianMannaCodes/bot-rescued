@@ -10,6 +10,7 @@ async def registerhandlers(bot: Bot):
     kb.add(Text("games", payload={"action": "category", "value": "games"}))
     kb.add(Text("education", payload={"action": "category", "value": "education"}))
     kb.add(Text("podcast", payload={"action": "category", "value": "podcast"}))
+    kb.add(Text("design", payload={"action": "category", "value": "design"}))
     mainkb = kb.get_json()
     
     bot.on.message(text="menu")(
@@ -23,7 +24,12 @@ async def registerhandlers(bot: Bot):
             else (
             f(m.answer("Pick a subject (WIP). Advanced functions WIP"))
             if category == "education"
-            else f(m.answer("Advanced functions WIP."))
+            else (
+            f(m.answer("Advanced functions WIP.")))
+            if category == "podcast"
+            else (
+            f(m.answer("Advanced functions WIP"))
+            )
             )
         )
     )
