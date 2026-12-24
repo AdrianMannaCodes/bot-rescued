@@ -2,13 +2,35 @@ import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent))
 sys.path.append(str(Path.home() / "Desktop" / "Lambda Calculus"))
-from vkbottle import Bot, Keyboard, KeyboardButtonColor, Text
+
+from vkbottle import Bot
 from vkbottle.bot import Message
 from asyncio import create_task as f
 import module
 
 PENDING_LC: dict[int, dict] = {}
 
+def _looks_like_lambda(text: str) -> bool:
+  clean = module.normalize_lambda(text).strip()
+  if not clean or clean.startswith("/"):
+    return False
+  has_lambda_syntax = any(
+    tok in clean for tok in ("λ", "(", ")", "=", ";")
+  ) or clean == "env"
+  if not has_lambda_syntax:
+    return False
+  try:
+    first_stmt = clean.split(";")[0].split("//")[0].strip()
+    if first_stmt == "env":
+      return True
+    if "=" in first_stmt:
+      _, rhs = first_stmt.split("=", 1)
+      module.parse(rhs.strip())
+      return True
+    module.parse(first_stmt)
+    return True
+  except Exception:
+    return False
 
 def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int) -> str:
   normalized_code = module.normalize_lambda(raw_code)
@@ -42,22 +64,8 @@ def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int) 
     PENDING_LC.pop(peer_id, None)
     return f"Error: {exc}"
 
-
 async def registerhandlers(bot: Bot):
-  kb = Keyboard(one_time=False, inline=False)
-  kb.add(Text("games", payload={"action": "category", "value": "games"}))
-  kb.add(Text("education", payload={"action": "category", "value": "education"}))
-  kb.add(Text("podcast", payload={"action": "category", "value": "podcast"}))
-  mainkb = kb.get_json()
-  
-  bot.on.message(text="menu")(
-    lambda m: f(m.answer("Panel of controls. Pick a command. Don't spam", keyboard=mainkb))
-  )
-
-  bot.on.message(text="/lambda <expr>")(
-    lambda m, expr: f(m.answer(_eval_vk_lambda(expr, {}, m.peer_id)))
-  )
-
+  # 1. Reply handler when waiting for an undefined variable (e.g., x = ?)
   bot.on.message(func=lambda m: m.peer_id in PENDING_LC and not (m.text or "").startswith("/"))(
     lambda m: f(
       m.answer(
@@ -72,3 +80,9 @@ async def registerhandlers(bot: Bot):
       )
     )
   )
+
+  # 2. Auto-evaluate any valid Lambster Calculus expression without /lambda prefix
+  bot.on.message(func=lambda m: _looks_like_lambda(m.text or ""))(
+    lambda m: f(m.answer(_eval_vk_lambda(m.text or "", {}, m.peer_id)))
+  )
+
