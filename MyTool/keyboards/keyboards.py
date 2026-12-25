@@ -51,12 +51,6 @@ async def register_handlers(bot: Bot):
             )
         )
     )
-    bot.on.message(text="calc")(
-        lambda m:
-            create_task(
-            m.answer("Please type /glorp and the calculation you did like to make")
-            )
-    )
 
 
 
