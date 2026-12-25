@@ -31,7 +31,6 @@
 13. [VK bot commands in start.py](#en-bot)
 14. [Limitations and known issues](#en-limits)
 15. [Examples](#en-examples)
-16. [Setup](#en-setup)
 
 <a id="en-overview"></a>
 
@@ -460,7 +459,7 @@ An invalid pattern raises `Invalid regex '<pattern>': ...`.
 
 ### 11.4 ifmatch
 
-`ifmatch s p a b` returns `a` if the pattern matches `s`, and `b` otherwise. It uses the same pattern encoding as `rmatch`.
+`__ifmatch s p` returns the Church boolean `true` if the pattern matches `s`, and `false` otherwise. It uses the same pattern encoding as `__rmatch`. Use `if (__ifmatch s p) a b` to choose between two branches.
 
 ### 11.5 Safety
 
@@ -683,15 +682,6 @@ Bot custom command, in a DM for 2 hours:
 
 Reply `2` when asked for hours. Then send `double two`, which prints 4. Delete it with `/newenv double nil`.
 
-<a id="en-setup"></a>
-
-## 16. Setup
-
-1. Put `module.py` in `~/Desktop/Lambda Calculus`, or add that folder to `sys.path`.
-2. Install `vkbottle` and `python-dotenv`.
-3. Create `MyTool/.env` with `myToken=...`. `start.py` reads the token, and `main.py` imports `config.myToken`, which is not committed. Do not commit real tokens. If `MyTool/.env` in this repository holds a live token, rotate the token and remove the file from version control.
-4. From `MyTool/`, run `python main.py`.
-
 [Back to top](#top)
 
 ---
@@ -721,7 +711,6 @@ Reply `2` when asked for hours. Then send `double two`, which prints 4. Delete i
 13. [Команды бота ВКонтакте в start.py](#ru-bot)
 14. [Ограничения и известные проблемы](#ru-limits)
 15. [Примеры](#ru-examples)
-16. [Настройка](#ru-setup)
 
 <a id="ru-overview"></a>
 
@@ -1150,7 +1139,7 @@ plus c two           всегда используется один и тот ж
 
 ### 11.4 ifmatch
 
-`ifmatch s p a b` возвращает `a`, если шаблон совпадает с `s`, и `b` иначе. Используется то же кодирование шаблона, что и в `rmatch`.
+`__ifmatch s p` возвращает церковское булево `true`, если шаблон совпадает с `s`, и `false` иначе. Используется то же кодирование шаблона, что и в `__rmatch`. Для выбора одной из двух веток используйте `if (__ifmatch s p) a b`.
 
 ### 11.5 Безопасность
 
@@ -1372,14 +1361,5 @@ ifmatch cat dog||cat found missing    печатает found
 ```
 
 На запрос часов ответьте `2`. Затем отправьте `double two`, что напечатает 4. Удалить: `/newenv double nil`.
-
-<a id="ru-setup"></a>
-
-## 16. Настройка
-
-1. Положите `module.py` в `~/Desktop/Lambda Calculus` или добавьте эту папку в `sys.path`.
-2. Установите `vkbottle` и `python-dotenv`.
-3. Создайте `MyTool/.env` с `myToken=...`. `start.py` читает токен, а `main.py` импортирует `config.myToken`, который не закоммичен. Не коммитьте настоящие токены. Если `MyTool/.env` в этом репозитории содержит рабочий токен, перевыпустите его и уберите файл из систем контроля версий.
-4. Из `MyTool/` запустите `python main.py`.
 
 [Наверх](#top)

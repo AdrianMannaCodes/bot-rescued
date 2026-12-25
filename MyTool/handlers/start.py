@@ -7,6 +7,8 @@ sys.path.append(str(Path.home() / "Desktop" / "Lambda Calculus"))
 from vkbottle import Bot
 from asyncio import create_task as f
 import module
+from time import sleep
+import asyncio
 
 ALLOWED_CHAT_IDS: set[int] = set()
 
@@ -15,13 +17,10 @@ PENDING_NEWENV: dict[tuple[int, int], dict] = {}
 CUSTOM_ENV: dict[tuple[int, str], dict] = {}
 
 def _is_allowed_context(user_id: int, peer_id: int) -> bool:
-  # Block bots (negative from_id, e.g. Sveta)
   if user_id <= 0:
     return False
-  # Any human member in a subcommunity chat (shared across that chat)
   if peer_id > 2_000_000_000:
     return not ALLOWED_CHAT_IDS or peer_id in ALLOWED_CHAT_IDS
-  # Any human user in their own private DM (saved privately to their DM peer_id)
   return peer_id == user_id
 
 def _purge_expired() -> None:
@@ -249,3 +248,13 @@ async def registerhandlers(bot: Bot):
       )
     )
   )
+  bot.on.message(text="/timer <mins>")(
+    lambda m, mins: (
+        f(m.answer(f"Timer set for {mins} min.")),
+        asyncio.get_running_loop().call_later(
+            float(mins) * 60,
+            lambda: f(m.answer(f"Time's up ({mins} min)!"))
+        )
+    ) if mins.replace(".", "", 1).isdigit() else f(m.answer("Usage: /timer 10"))
+  )
+
