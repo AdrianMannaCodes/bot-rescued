@@ -28,11 +28,11 @@ def _looks_like_lambda(text: str) -> bool:
   clean = module.normalize_lambda(text).strip()
   if not clean or clean.startswith("/"):
     return False
-  if clean != "env" and not any(tok in clean for tok in ("(", ")", "λ", "=", ";")):
+  if clean not in ("env", "coin") and not any(tok in clean for tok in ("(", ")", "λ", "=", ";")):
     return False
   try:
     first_stmt = clean.split(";")[0].split("//")[0].strip()
-    if first_stmt == "env":
+    if first_stmt in ("env", "coin"):
       return True
     if "=" in first_stmt:
       _, rhs = first_stmt.split("=", 1)
@@ -43,13 +43,29 @@ def _looks_like_lambda(text: str) -> bool:
   except Exception:
     return False
 
+def _build_callable_program(cmd_src: str, arg_str: str) -> str:
+  norm = module.normalize_lambda(cmd_src).strip()
+  stmts = [s.strip() for s in norm.split(";") if s.strip()]
+  if not arg_str:
+    return "; ".join(stmts)
+  last = stmts[-1]
+  if "=" in last and not last.lstrip().startswith("("):
+    lhs, rhs = last.split("=", 1)
+    stmts[-1] = f"{lhs.strip()} = ({rhs.strip()} {arg_str})"
+    stmts.append(lhs.strip())
+  else:
+    stmts[-1] = f"({last} {arg_str})"
+  return "; ".join(stmts)
+
 def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, extra_defs: dict[str, str] | None = None) -> str:
   normalized_code = module.normalize_lambda(raw_code)
   env = module.build_default_env()
 
   if extra_defs:
     for k, expr_src in extra_defs.items():
-      env[k] = module.evaluate(module.parse(module.normalize_lambda(expr_src)), env)
+      norm_def = module.normalize_lambda(expr_src)
+      if ";" not in norm_def:
+        env[k] = module.evaluate(module.parse(norm_def), env)
 
   for k, v in preset_inputs.items():
     norm_v = module.normalize_lambda(v).strip()
@@ -71,7 +87,7 @@ def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, 
     results = module.run_source(normalized_code, env=env, on_input=vk_on_input)
     PENDING_LC.pop(peer_id, None)
     out = "\n".join(results) if results else "(no output)"
-    if normalized_code != raw_code:
+    if normalized_code != raw_code and ";" not in raw_code:
       return f"{normalized_code}\n→ {out}"
     return out
   except NeedInput as req:
@@ -93,14 +109,14 @@ def _start_newenv(raw_args: str, user_id: int) -> str:
 
   text = module.normalize_lambda(raw_args).strip()
   if not text:
-    return "Usage: /newenv <name_or_/name> = <lambda_expr>"
+    return "Usage: /newenv <name_or_/name> = <stmt1>; <stmt2>; ..."
 
   if "=" in text:
     name, expr_src = text.split("=", 1)
   else:
     parts = text.split(None, 1)
     if len(parts) < 2:
-      return "Usage: /newenv <name_or_/name> = <lambda_expr>"
+      return "Usage: /newenv <name_or_/name> = <stmt1>; <stmt2>; ..."
     name, expr_src = parts[0], parts[1]
 
   trigger = name.strip().lower()
@@ -115,7 +131,12 @@ def _start_newenv(raw_args: str, user_id: int) -> str:
     return f"🗑️ Deleted {trigger}." if removed else f"{trigger} does not exist."
 
   try:
-    module.parse(expr_src)
+    stmts = [s.strip() for s in expr_src.split(";") if s.strip()]
+    if not stmts:
+      raise module.LambsterError("Empty expression")
+    for s in stmts:
+      rhs = s.split("=", 1)[1].strip() if ("=" in s and not s.lstrip().startswith("(")) else s
+      module.parse(rhs)
   except Exception as exc:
     return f"Error in expression: {exc}"
 
@@ -142,7 +163,7 @@ def _finish_newenv(reply_text: str, user_id: int) -> str:
   }
   return f"✅ Saved {pending['trigger']} for {hours}h (private)."
 
-def _match_custom_cmd(text: str, user_id: int) -> tuple[str, str] | None:
+def _match_custom_cmd(text: str, user_id: int) -> tuple[dict, str] | None:
   _purge_expired()
   clean = text.strip()
   if not clean:
@@ -153,7 +174,7 @@ def _match_custom_cmd(text: str, user_id: int) -> tuple[str, str] | None:
   if not entry or entry["owner_id"] != user_id:
     return None
   arg_str = parts[1].strip() if len(parts) > 1 else ""
-  return entry["env_key"], arg_str
+  return entry, arg_str
 
 async def registerhandlers(bot: Bot):
   bot.on.message(func=lambda m: (m.text or "").startswith("/newenv"))(
@@ -166,10 +187,10 @@ async def registerhandlers(bot: Bot):
 
   bot.on.message(func=lambda m: _match_custom_cmd(m.text or "", m.from_id) is not None)(
     lambda m: (
-      lambda env_key, arg_str: f(
+      lambda entry, arg_str: f(
         m.answer(
           _eval_vk_lambda(
-            f"({env_key} {arg_str})" if arg_str else env_key,
+            _build_callable_program(entry["code"], arg_str),
             {},
             m.peer_id,
             extra_defs={v["env_key"]: v["code"] for v in CUSTOM_ENV.values() if v["owner_id"] == m.from_id},
@@ -207,5 +228,6 @@ async def registerhandlers(bot: Bot):
       )
     )
   )
+
 
 
