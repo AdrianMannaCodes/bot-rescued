@@ -8,33 +8,34 @@ from vkbottle import Bot
 from asyncio import create_task as f
 import module
 
-OWNER_ID: int | None = None
 ALLOWED_CHAT_IDS: set[int] = set()
 
 PENDING_LC: dict[int, dict] = {}
-PENDING_NEWENV: dict[int, dict] = {}
-CUSTOM_ENV: dict[str, dict] = {}
-
-def _is_owner(user_id: int) -> bool:
-  global OWNER_ID
-  if OWNER_ID is None:
-    OWNER_ID = user_id
-  return user_id == OWNER_ID
+PENDING_NEWENV: dict[tuple[int, int], dict] = {}
+CUSTOM_ENV: dict[tuple[int, str], dict] = {}
 
 def _is_allowed_context(user_id: int, peer_id: int) -> bool:
-  if not _is_owner(user_id):
+  # Block bots (negative from_id, e.g. Sveta)
+  if user_id <= 0:
     return False
-  # Allow only your own DM (peer_id == user_id) or your community's group chats (peer_id > 2_000_000_000)
-  if peer_id == user_id:
-    return True
+  # Any human member in a subcommunity chat (shared across that chat)
   if peer_id > 2_000_000_000:
     return not ALLOWED_CHAT_IDS or peer_id in ALLOWED_CHAT_IDS
-  return False
+  # Any human user in their own private DM (saved privately to their DM peer_id)
+  return peer_id == user_id
 
 def _purge_expired() -> None:
   now = time.time()
   for k in [k for k, v in CUSTOM_ENV.items() if v["expires_at"] <= now]:
     CUSTOM_ENV.pop(k, None)
+
+def _chat_extra_defs(peer_id: int) -> dict[str, str]:
+  _purge_expired()
+  return {
+    v["env_key"]: v["code"]
+    for (p_id, _), v in CUSTOM_ENV.items()
+    if p_id == peer_id
+  }
 
 def _looks_like_lambda(text: str) -> bool:
   clean = module.normalize_lambda(text).strip()
@@ -116,7 +117,7 @@ def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, 
 
 def _start_newenv(raw_args: str, user_id: int, peer_id: int) -> str:
   if not _is_allowed_context(user_id, peer_id):
-    return "⛔ Private command (owner DM or community chats only)."
+    return "⛔ Available only in subcommunity chats or your own DM."
   _purge_expired()
 
   text = module.normalize_lambda(raw_args).strip()
@@ -139,7 +140,7 @@ def _start_newenv(raw_args: str, user_id: int, peer_id: int) -> str:
     return "Error: Command name must be letters/digits (with optional leading '/')."
 
   if expr_src == "nil":
-    removed = CUSTOM_ENV.pop(trigger, None)
+    removed = CUSTOM_ENV.pop((peer_id, trigger), None)
     return f"🗑️ Deleted {trigger}." if removed else f"{trigger} does not exist."
 
   try:
@@ -172,13 +173,14 @@ def _finish_newenv(reply_text: str, user_id: int, peer_id: int) -> str:
     return "Hours must be between 1 and 24."
 
   PENDING_NEWENV.pop((user_id, peer_id), None)
-  CUSTOM_ENV[pending["trigger"]] = {
+  CUSTOM_ENV[(peer_id, pending["trigger"])] = {
     "env_key": pending["env_key"],
     "code": pending["code"],
     "expires_at": time.time() + hours * 3600,
-    "owner_id": user_id,
+    "created_by": user_id,
   }
-  return f"✅ Saved {pending['trigger']} for {hours}h (owner DM & community chats)."
+  scope = "this subcommunity" if peer_id > 2_000_000_000 else "your DM"
+  return f"✅ Saved {pending['trigger']} for {hours}h (in {scope})."
 
 def _match_custom_cmd(text: str, user_id: int, peer_id: int) -> tuple[dict, str] | None:
   if not _is_allowed_context(user_id, peer_id):
@@ -189,8 +191,8 @@ def _match_custom_cmd(text: str, user_id: int, peer_id: int) -> tuple[dict, str]
     return None
   parts = clean.split(None, 1)
   trigger = parts[0].lower()
-  entry = CUSTOM_ENV.get(trigger)
-  if not entry or entry["owner_id"] != user_id:
+  entry = CUSTOM_ENV.get((peer_id, trigger))
+  if not entry:
     return None
   arg_str = parts[1].strip() if len(parts) > 1 else ""
   return entry, arg_str
@@ -212,14 +214,14 @@ async def registerhandlers(bot: Bot):
             _build_callable_program(entry["code"], arg_str),
             {},
             m.peer_id,
-            extra_defs={v["env_key"]: v["code"] for v in CUSTOM_ENV.values() if v["owner_id"] == m.from_id},
+            extra_defs=_chat_extra_defs(m.peer_id),
           )
         )
       )
     )(*_match_custom_cmd(m.text or "", m.from_id, m.peer_id))
   )
 
-  bot.on.message(func=lambda m: m.peer_id in PENDING_LC and not (m.text or "").startswith("/"))(
+  bot.on.message(func=lambda m: m.peer_id in PENDING_LC and m.from_id > 0 and not (m.text or "").startswith("/"))(
     lambda m: f(
       m.answer(
         _eval_vk_lambda(
@@ -235,18 +237,14 @@ async def registerhandlers(bot: Bot):
     )
   )
 
-  bot.on.message(func=lambda m: _looks_like_lambda(m.text or ""))(
+  bot.on.message(func=lambda m: m.from_id > 0 and _looks_like_lambda(m.text or ""))(
     lambda m: f(
       m.answer(
         _eval_vk_lambda(
           m.text or "",
           {},
           m.peer_id,
-          extra_defs=(
-            {v["env_key"]: v["code"] for v in CUSTOM_ENV.values() if v["owner_id"] == m.from_id}
-            if _is_allowed_context(m.from_id, m.peer_id)
-            else {}
-          ),
+          extra_defs=_chat_extra_defs(m.peer_id) if _is_allowed_context(m.from_id, m.peer_id) else {},
         )
       )
     )
