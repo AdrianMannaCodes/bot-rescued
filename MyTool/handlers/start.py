@@ -9,6 +9,8 @@ from asyncio import create_task as f
 import module
 
 OWNER_ID: int | None = None
+ALLOWED_CHAT_IDS: set[int] = set()
+
 PENDING_LC: dict[int, dict] = {}
 PENDING_NEWENV: dict[int, dict] = {}
 CUSTOM_ENV: dict[str, dict] = {}
@@ -19,6 +21,16 @@ def _is_owner(user_id: int) -> bool:
     OWNER_ID = user_id
   return user_id == OWNER_ID
 
+def _is_allowed_context(user_id: int, peer_id: int) -> bool:
+  if not _is_owner(user_id):
+    return False
+  # Allow only your own DM (peer_id == user_id) or your community's group chats (peer_id > 2_000_000_000)
+  if peer_id == user_id:
+    return True
+  if peer_id > 2_000_000_000:
+    return not ALLOWED_CHAT_IDS or peer_id in ALLOWED_CHAT_IDS
+  return False
+
 def _purge_expired() -> None:
   now = time.time()
   for k in [k for k, v in CUSTOM_ENV.items() if v["expires_at"] <= now]:
@@ -28,13 +40,13 @@ def _looks_like_lambda(text: str) -> bool:
   clean = module.normalize_lambda(text).strip()
   if not clean or clean.startswith("/"):
     return False
-  if clean not in ("env", "coin") and not any(tok in clean for tok in ("(", ")", "λ", "=", ";")):
+  if clean not in ("env", "coin") and not any(tok in clean for tok in ("(", ")", "λ", "=", ";")) and not clean.startswith("import "):
     return False
   try:
     first_stmt = clean.split(";")[0].split("//")[0].strip()
-    if first_stmt in ("env", "coin"):
+    if first_stmt in ("env", "coin") or first_stmt.startswith("import "):
       return True
-    if "=" in first_stmt:
+    if "=" in first_stmt and not first_stmt.lstrip().startswith("("):
       _, rhs = first_stmt.split("=", 1)
       module.parse(rhs.strip())
       return True
@@ -102,9 +114,9 @@ def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, 
     PENDING_LC.pop(peer_id, None)
     return f"Error: {exc}"
 
-def _start_newenv(raw_args: str, user_id: int) -> str:
-  if not _is_owner(user_id):
-    return "⛔ Private command."
+def _start_newenv(raw_args: str, user_id: int, peer_id: int) -> str:
+  if not _is_allowed_context(user_id, peer_id):
+    return "⛔ Private command (owner DM or community chats only)."
   _purge_expired()
 
   text = module.normalize_lambda(raw_args).strip()
@@ -133,18 +145,23 @@ def _start_newenv(raw_args: str, user_id: int) -> str:
   try:
     stmts = [s.strip() for s in expr_src.split(";") if s.strip()]
     if not stmts:
-      raise module.LambsterError("Empty expression")
+      raise module.LambdaCalculusError("Empty expression")
     for s in stmts:
+      if s.startswith("import "):
+        mod_name = s[7:].strip()
+        if mod_name not in module.BUILTIN_MODULES:
+          raise module.LambdaCalculusError(f"Unknown module '{mod_name}'")
+        continue
       rhs = s.split("=", 1)[1].strip() if ("=" in s and not s.lstrip().startswith("(")) else s
       module.parse(rhs)
   except Exception as exc:
     return f"Error in expression: {exc}"
 
-  PENDING_NEWENV[user_id] = {"trigger": trigger, "env_key": env_key, "code": expr_src}
+  PENDING_NEWENV[(user_id, peer_id)] = {"trigger": trigger, "env_key": env_key, "code": expr_src}
   return f"⏳ How many hours should {trigger} live? (1–24)"
 
-def _finish_newenv(reply_text: str, user_id: int) -> str:
-  pending = PENDING_NEWENV.get(user_id)
+def _finish_newenv(reply_text: str, user_id: int, peer_id: int) -> str:
+  pending = PENDING_NEWENV.get((user_id, peer_id))
   if not pending:
     return ""
   try:
@@ -154,16 +171,18 @@ def _finish_newenv(reply_text: str, user_id: int) -> str:
   if not (1 <= hours <= 24):
     return "Hours must be between 1 and 24."
 
-  PENDING_NEWENV.pop(user_id, None)
+  PENDING_NEWENV.pop((user_id, peer_id), None)
   CUSTOM_ENV[pending["trigger"]] = {
     "env_key": pending["env_key"],
     "code": pending["code"],
     "expires_at": time.time() + hours * 3600,
     "owner_id": user_id,
   }
-  return f"✅ Saved {pending['trigger']} for {hours}h (private)."
+  return f"✅ Saved {pending['trigger']} for {hours}h (owner DM & community chats)."
 
-def _match_custom_cmd(text: str, user_id: int) -> tuple[dict, str] | None:
+def _match_custom_cmd(text: str, user_id: int, peer_id: int) -> tuple[dict, str] | None:
+  if not _is_allowed_context(user_id, peer_id):
+    return None
   _purge_expired()
   clean = text.strip()
   if not clean:
@@ -178,14 +197,14 @@ def _match_custom_cmd(text: str, user_id: int) -> tuple[dict, str] | None:
 
 async def registerhandlers(bot: Bot):
   bot.on.message(func=lambda m: (m.text or "").startswith("/newenv"))(
-    lambda m: f(m.answer(_start_newenv((m.text or "")[7:], m.from_id)))
+    lambda m: f(m.answer(_start_newenv((m.text or "")[7:], m.from_id, m.peer_id)))
   )
 
-  bot.on.message(func=lambda m: m.from_id in PENDING_NEWENV and not (m.text or "").startswith("/"))(
-    lambda m: f(m.answer(_finish_newenv(m.text or "", m.from_id)))
+  bot.on.message(func=lambda m: (m.from_id, m.peer_id) in PENDING_NEWENV and not (m.text or "").startswith("/"))(
+    lambda m: f(m.answer(_finish_newenv(m.text or "", m.from_id, m.peer_id)))
   )
 
-  bot.on.message(func=lambda m: _match_custom_cmd(m.text or "", m.from_id) is not None)(
+  bot.on.message(func=lambda m: _match_custom_cmd(m.text or "", m.from_id, m.peer_id) is not None)(
     lambda m: (
       lambda entry, arg_str: f(
         m.answer(
@@ -197,7 +216,7 @@ async def registerhandlers(bot: Bot):
           )
         )
       )
-    )(*_match_custom_cmd(m.text or "", m.from_id))
+    )(*_match_custom_cmd(m.text or "", m.from_id, m.peer_id))
   )
 
   bot.on.message(func=lambda m: m.peer_id in PENDING_LC and not (m.text or "").startswith("/"))(
@@ -223,11 +242,12 @@ async def registerhandlers(bot: Bot):
           m.text or "",
           {},
           m.peer_id,
-          extra_defs={v["env_key"]: v["code"] for v in CUSTOM_ENV.values() if v["owner_id"] == m.from_id},
+          extra_defs=(
+            {v["env_key"]: v["code"] for v in CUSTOM_ENV.values() if v["owner_id"] == m.from_id}
+            if _is_allowed_context(m.from_id, m.peer_id)
+            else {}
+          ),
         )
       )
     )
   )
-
-
-
