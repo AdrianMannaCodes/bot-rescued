@@ -1,23 +1,34 @@
 import sys
+import time
 from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent))
 sys.path.append(str(Path.home() / "Desktop" / "Lambda Calculus"))
 
 from vkbottle import Bot
-from vkbottle.bot import Message
 from asyncio import create_task as f
 import module
 
+OWNER_ID: int | None = None
 PENDING_LC: dict[int, dict] = {}
+PENDING_NEWENV: dict[int, dict] = {}
+CUSTOM_ENV: dict[str, dict] = {}
+
+def _is_owner(user_id: int) -> bool:
+  global OWNER_ID
+  if OWNER_ID is None:
+    OWNER_ID = user_id
+  return user_id == OWNER_ID
+
+def _purge_expired() -> None:
+  now = time.time()
+  for k in [k for k, v in CUSTOM_ENV.items() if v["expires_at"] <= now]:
+    CUSTOM_ENV.pop(k, None)
 
 def _looks_like_lambda(text: str) -> bool:
   clean = module.normalize_lambda(text).strip()
   if not clean or clean.startswith("/"):
     return False
-  has_lambda_syntax = any(
-    tok in clean for tok in ("λ", "(", ")", "=", ";")
-  ) or clean == "env"
-  if not has_lambda_syntax:
+  if clean != "env" and not any(tok in clean for tok in ("(", ")", "λ", "=", ";")):
     return False
   try:
     first_stmt = clean.split(";")[0].split("//")[0].strip()
@@ -32,12 +43,22 @@ def _looks_like_lambda(text: str) -> bool:
   except Exception:
     return False
 
-def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int) -> str:
+def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, extra_defs: dict[str, str] | None = None) -> str:
   normalized_code = module.normalize_lambda(raw_code)
   env = module.build_default_env()
 
+  if extra_defs:
+    for k, expr_src in extra_defs.items():
+      env[k] = module.evaluate(module.parse(module.normalize_lambda(expr_src)), env)
+
   for k, v in preset_inputs.items():
-    env[k] = module.evaluate(module.parse(module.normalize_lambda(v)), env)
+    norm_v = module.normalize_lambda(v).strip()
+    if any(ch in norm_v for ch in ("(", ")", "λ")):
+      env[k] = module.evaluate(module.parse(norm_v), env)
+    elif norm_v in env:
+      env[k] = env[norm_v]
+    else:
+      env[k] = module.Var(norm_v.replace(" ", "⠀"))
 
   class NeedInput(Exception):
     def __init__(self, var_name: str):
@@ -58,14 +79,106 @@ def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int) 
       "code": normalized_code,
       "inputs": preset_inputs,
       "waiting": req.var_name,
+      "extra_defs": extra_defs or {},
     }
-    return f"{req.var_name} = ?"
+    return req.var_name if req.var_name.endswith("?") else f"{req.var_name} = ?"
   except Exception as exc:
     PENDING_LC.pop(peer_id, None)
     return f"Error: {exc}"
 
+def _start_newenv(raw_args: str, user_id: int) -> str:
+  if not _is_owner(user_id):
+    return "⛔ Private command."
+  _purge_expired()
+
+  text = module.normalize_lambda(raw_args).strip()
+  if not text:
+    return "Usage: /newenv <name_or_/name> = <lambda_expr>"
+
+  if "=" in text:
+    name, expr_src = text.split("=", 1)
+  else:
+    parts = text.split(None, 1)
+    if len(parts) < 2:
+      return "Usage: /newenv <name_or_/name> = <lambda_expr>"
+    name, expr_src = parts[0], parts[1]
+
+  trigger = name.strip().lower()
+  env_key = trigger.lstrip("/")
+  expr_src = expr_src.strip()
+
+  if not env_key or not env_key.isascii() or not env_key.isalnum():
+    return "Error: Command name must be letters/digits (with optional leading '/')."
+
+  if expr_src == "nil":
+    removed = CUSTOM_ENV.pop(trigger, None)
+    return f"🗑️ Deleted {trigger}." if removed else f"{trigger} does not exist."
+
+  try:
+    module.parse(expr_src)
+  except Exception as exc:
+    return f"Error in expression: {exc}"
+
+  PENDING_NEWENV[user_id] = {"trigger": trigger, "env_key": env_key, "code": expr_src}
+  return f"⏳ How many hours should {trigger} live? (1–24)"
+
+def _finish_newenv(reply_text: str, user_id: int) -> str:
+  pending = PENDING_NEWENV.get(user_id)
+  if not pending:
+    return ""
+  try:
+    hours = int(reply_text.strip())
+  except ValueError:
+    return "Please enter a whole number of hours from 1 to 24."
+  if not (1 <= hours <= 24):
+    return "Hours must be between 1 and 24."
+
+  PENDING_NEWENV.pop(user_id, None)
+  CUSTOM_ENV[pending["trigger"]] = {
+    "env_key": pending["env_key"],
+    "code": pending["code"],
+    "expires_at": time.time() + hours * 3600,
+    "owner_id": user_id,
+  }
+  return f"✅ Saved {pending['trigger']} for {hours}h (private)."
+
+def _match_custom_cmd(text: str, user_id: int) -> tuple[str, str] | None:
+  _purge_expired()
+  clean = text.strip()
+  if not clean:
+    return None
+  parts = clean.split(None, 1)
+  trigger = parts[0].lower()
+  entry = CUSTOM_ENV.get(trigger)
+  if not entry or entry["owner_id"] != user_id:
+    return None
+  arg_str = parts[1].strip() if len(parts) > 1 else ""
+  return entry["env_key"], arg_str
+
 async def registerhandlers(bot: Bot):
-  # 1. Reply handler when waiting for an undefined variable (e.g., x = ?)
+  bot.on.message(func=lambda m: (m.text or "").startswith("/newenv"))(
+    lambda m: f(m.answer(_start_newenv((m.text or "")[7:], m.from_id)))
+  )
+
+  bot.on.message(func=lambda m: m.from_id in PENDING_NEWENV and not (m.text or "").startswith("/"))(
+    lambda m: f(m.answer(_finish_newenv(m.text or "", m.from_id)))
+  )
+
+  bot.on.message(func=lambda m: _match_custom_cmd(m.text or "", m.from_id) is not None)(
+    lambda m: (
+      lambda env_key, arg_str: f(
+        m.answer(
+          _eval_vk_lambda(
+            f"({env_key} {arg_str})" if arg_str else env_key,
+            {},
+            m.peer_id,
+            extra_defs={v["env_key"]: v["code"] for v in CUSTOM_ENV.values() if v["owner_id"] == m.from_id},
+          )
+        )
+      )
+    )(*_match_custom_cmd(m.text or "", m.from_id))
+  )
+
   bot.on.message(func=lambda m: m.peer_id in PENDING_LC and not (m.text or "").startswith("/"))(
     lambda m: f(
       m.answer(
@@ -76,13 +189,23 @@ async def registerhandlers(bot: Bot):
             PENDING_LC[m.peer_id]["waiting"]: (m.text or "").strip(),
           },
           m.peer_id,
+          extra_defs=PENDING_LC[m.peer_id].get("extra_defs"),
         )
       )
     )
   )
 
-  # 2. Auto-evaluate any valid Lambster Calculus expression without /lambda prefix
   bot.on.message(func=lambda m: _looks_like_lambda(m.text or ""))(
-    lambda m: f(m.answer(_eval_vk_lambda(m.text or "", {}, m.peer_id)))
+    lambda m: f(
+      m.answer(
+        _eval_vk_lambda(
+          m.text or "",
+          {},
+          m.peer_id,
+          extra_defs={v["env_key"]: v["code"] for v in CUSTOM_ENV.values() if v["owner_id"] == m.from_id},
+        )
+      )
+    )
   )
+
 
