@@ -1,7 +1,6 @@
-# Merges the four docs/*.md guides into README.md as sections 16-19 in English and Russian,
-# updates both table-of-contents lists, and removes the earlier "Guides" link blocks.
+# Merges docs/*.md guides into README.md as sections 16-19 (EN and RU) and updates both TOCs.
+# Safe to re-run: existing sections 16-19 are replaced, and steps already done are skipped.
 # Run from the repo root: python3 merge_docs_into_readme.py
-# It writes README.md in place. Every replacement must match exactly once or it stops.
 import sys
 
 README = "README.md"
@@ -12,6 +11,12 @@ DOCS = [
     ("delays", 17, "Delays and Bounded Recursion", "Задержки и ограниченная рекурсия", "docs/delays-and-recursion.md"),
     ("math", 18, "Math and Conditionals", "Арифметика и условия", "docs/math-and-conditionals.md"),
     ("multi", 19, "Multiple inputs and /newenv", "Несколько входных данных и /newenv", "docs/multiple-inputs.md"),
+]
+
+# Link-only blocks from an earlier version. Removed only if still present.
+OLD_GUIDES = [
+    "\n## Guides\n\n- [Regex](docs/regex.md)\n- [Delays and Bounded Recursion](docs/delays-and-recursion.md)\n- [Math and Conditionals](docs/math-and-conditionals.md)\n- [Multiple inputs and /newenv](docs/multiple-inputs.md)\n\n",
+    "\n## Руководства\n\n- [Регулярные выражения](docs/regex.md)\n- [Задержки и ограниченная рекурсия](docs/delays-and-recursion.md)\n- [Арифметика и условия](docs/math-and-conditionals.md)\n- [Несколько входных данных и /newenv](docs/multiple-inputs.md)\n\n",
 ]
 
 
@@ -27,32 +32,73 @@ def body(text, lang):
     return "\n".join(seg)
 
 
-def rep(text, old, new, count=1):
-    n = text.count(old)
-    if n != count:
-        sys.exit(f"expected {count} match(es), found {n}: {old[:60]!r}")
-    return text.replace(old, new)
+def count(text, old):
+    return text.count(old)
 
 
-t = open(README, encoding="utf-8").read()
+def must_be_one(text, old, label):
+    n = count(text, old)
+    if n != 1:
+        sys.exit(f"{label}: expected 1 match, found {n}: {old[:60]!r}")
 
-# 1. Remove the link-only "Guides" blocks added earlier.
-t = rep(t, "\n## Guides\n\n- [Regex](docs/regex.md)\n- [Delays and Bounded Recursion](docs/delays-and-recursion.md)\n- [Math and Conditionals](docs/math-and-conditionals.md)\n- [Multiple inputs and /newenv](docs/multiple-inputs.md)\n\n", "\n")
-t = rep(t, "\n## Руководства\n\n- [Регулярные выражения](docs/regex.md)\n- [Задержки и ограниченная рекурсия](docs/delays-and-recursion.md)\n- [Арифметика и условия](docs/math-and-conditionals.md)\n- [Несколько входных данных и /newenv](docs/multiple-inputs.md)\n\n", "\n")
 
-# 2. Build the English and Russian sections from the docs files.
-en_parts, ru_parts = [], []
-for doc_id, num, en_title, ru_title, path in DOCS:
-    text = open(path, encoding="utf-8").read()
-    en_parts.append(f'<a id="en-{doc_id}"></a>\n\n## {num}. {en_title}\n\n{body(text, "en")}\n')
-    ru_parts.append(f'<a id="ru-{doc_id}"></a>\n\n## {num}. {ru_title}\n\n{body(text, "ru")}\n')
+def replace_span(text, start_marker, end_marker, new_block, label):
+    """Replace everything from start_marker up to (not including) end_marker. Both must occur once."""
+    must_be_one(text, end_marker, label + " end marker")
+    if count(text, start_marker) == 0:
+        # First run: insert before the end marker.
+        return text.replace(end_marker, new_block + end_marker)
+    must_be_one(text, start_marker, label + " start marker")
+    s = text.index(start_marker)
+    e = text.index(end_marker)
+    if e < s:
+        sys.exit(f"{label}: end marker is before start marker")
+    return text[:s] + new_block + text[e:]
 
-t = rep(t, "[Back to top](#top)", "\n".join(en_parts) + "\n[Back to top](#top)")
-t = rep(t, "[Наверх](#top)", "\n".join(ru_parts) + "\n[Наверх](#top)")
 
-# 3. Table-of-contents entries.
-t = rep(t, "15. [Examples](#en-examples)\n", "15. [Examples](#en-examples)\n" + "".join(f"{num}. [{en}](#en-{i})\n" for i, num, en, _, _ in DOCS))
-t = rep(t, "15. [Примеры](#ru-examples)\n", "15. [Примеры](#ru-examples)\n" + "".join(f"{num}. [{ru}](#ru-{i})\n" for i, num, _, ru, _ in DOCS))
+def add_toc_lines(text, anchor_line, new_lines, probe, label):
+    if probe in text:
+        return text  # already present
+    must_be_one(text, anchor_line, label)
+    return text.replace(anchor_line, anchor_line + "".join(new_lines))
 
-open(README, "w", encoding="utf-8").write(t)
-print("merged README.md:", len(t.encode("utf-8")), "bytes")
+
+def main():
+    t = open(README, encoding="utf-8").read()
+
+    # 1. Remove old Guides blocks if present.
+    for block in OLD_GUIDES:
+        if count(t, block) == 1:
+            t = t.replace(block, "\n")
+        elif count(t, block) > 1:
+            sys.exit("Guides block found more than once")
+
+    # 2. Build EN and RU sections from the docs files.
+    en_parts, ru_parts = [], []
+    for doc_id, num, en_title, ru_title, path in DOCS:
+        text = open(path, encoding="utf-8").read()
+        en_parts.append(f'<a id="en-{doc_id}"></a>\n\n## {num}. {en_title}\n\n{body(text, "en")}\n')
+        ru_parts.append(f'<a id="ru-{doc_id}"></a>\n\n## {num}. {ru_title}\n\n{body(text, "ru")}\n')
+
+    # 3. Sections 16-19: replace if present, insert before the back-to-top links otherwise.
+    t = replace_span(t, '<a id="en-regex"></a>', "[Back to top](#top)",
+                     "\n".join(en_parts) + "\n", "EN sections")
+    t = replace_span(t, '<a id="ru-regex"></a>', "[Наверх](#top)",
+                     "\n".join(ru_parts) + "\n", "RU sections")
+
+    # 4. Table-of-contents entries, added only if missing.
+    t = add_toc_lines(
+        t, "15. [Examples](#en-examples)\n",
+        [f"{num}. [{en}](#en-{i})\n" for i, num, en, _, _ in DOCS],
+        "(#en-regex)", "EN TOC")
+    t = add_toc_lines(
+        t, "15. [Примеры](#ru-examples)\n",
+        [f"{num}. [{ru}](#ru-{i})\n" for i, num, _, ru, _ in DOCS],
+        "(#ru-regex)", "RU TOC")
+
+    open(README, "w", encoding="utf-8").write(t)
+    print("README.md updated:", len(t.encode("utf-8")), "bytes")
+
+
+if __name__ == "__main__":
+    main()
