@@ -421,7 +421,7 @@ The default environment contains no Peano-style types and no bijective base-2 en
 |---|---|---|
 | `fetch` | `fetch` | `λu. (__fetch u)` |
 | `fetcher` | `fetch` | same as `fetch` |
-| `re` | `rmatch`, `ifmatch` | see 11.3 and 11.4 |
+| `re` | `__rmatch`, `__ifmatch` | see 11.3 and 11.4 |
 
 An unknown name gives `Unknown module '<name>'`.
 
@@ -670,8 +670,8 @@ Regex:
 ```
 rmatch hello hel~o    prints hello
 rmatch hello xyz      prints nil
-ifmatch hello h~llo yes no    prints yes
-ifmatch cat dog||cat found missing    prints found
+if (__ifmatch hello h~llo) yes no    prints yes
+if (__ifmatch cat dog||cat) found missing    prints found
 ```
 
 Bot custom command, in a DM for 2 hours:
@@ -681,6 +681,14 @@ Bot custom command, in a DM for 2 hours:
 ```
 
 Reply `2` when asked for hours. Then send `double two`, which prints 4. Delete it with `/newenv double nil`.
+
+
+## Guides
+
+- [Regex](docs/regex.md)
+- [Delays and Bounded Recursion](docs/delays-and-recursion.md)
+- [Math and Conditionals](docs/math-and-conditionals.md)
+- [Multiple inputs and /newenv](docs/multiple-inputs.md)
 
 [Back to top](#top)
 
@@ -1101,7 +1109,7 @@ plus c two           всегда используется один и тот ж
 |---|---|---|
 | `fetch` | `fetch` | `λu. (__fetch u)` |
 | `fetcher` | `fetch` | то же, что `fetch` |
-| `re` | `rmatch`, `ifmatch` | см. 11.3 и 11.4 |
+| `re` | `__rmatch`, `__ifmatch` | см. 11.3 и 11.4 |
 
 Неизвестное имя даёт `Unknown module '<имя>'`.
 
@@ -1350,8 +1358,8 @@ plus coin two         печатает 2 или 3, случайно
 ```
 rmatch hello hel~o    печатает hello
 rmatch hello xyz      печатает nil
-ifmatch hello h~llo yes no    печатает yes
-ifmatch cat dog||cat found missing    печатает found
+if (__ifmatch hello h~llo) yes no    печатает yes
+if (__ifmatch cat dog||cat) found missing    печатает found
 ```
 
 Пользовательская команда бота в ЛС на 2 часа:
@@ -1361,5 +1369,13 @@ ifmatch cat dog||cat found missing    печатает found
 ```
 
 На запрос часов ответьте `2`. Затем отправьте `double two`, что напечатает 4. Удалить: `/newenv double nil`.
+
+
+## Руководства
+
+- [Регулярные выражения](docs/regex.md)
+- [Задержки и ограниченная рекурсия](docs/delays-and-recursion.md)
+- [Арифметика и условия](docs/math-and-conditionals.md)
+- [Несколько входных данных и /newenv](docs/multiple-inputs.md)
 
 [Наверх](#top)
