@@ -47,7 +47,7 @@ Prints `5`.
 times = λm. λn. ((m (plus n)) zero)
 ```
 
-`times m n` adds `n` to zero, `m` times. Example: `times two three` gives `(plus three)` applied twice to `zero`, which is `six`. Prints `6`.
+`times m n` adds `n` to zero, `m` times. Example: `times two three` gives `six`. Prints `6`.
 
 ### 4. Church exponentiation
 
@@ -57,12 +57,10 @@ In Church numerals, `m^n` is the exponent applied to the base: `n m`.
 (n m)   // base m applied n times to ...
 ```
 
-With the `zero`/`one` convention, `((n m) f) x` is a clear form. Use `exp` or `pow` only if your environment defines them. The default environment's exponentiation is written as `n m`, which is the number `n` applied to `m`.
-
-Example: `two three` is `(two three)`. Applying `three` to `two` `n` times... For the printed result, use the form `((n m) f)` only with care. In this bot, the simplest check is `two three` evaluated as a function, then applied to `incr` and `zero`:
+Example: `two three` is 3^2 = 9. To see the value, apply it to `incr` and `zero`. `three incr` adds 3, and applying that function three times adds 9 in total:
 
 ```
-((two three) incr) zero  // 8 (three applied to incr, twice)
+((two three) incr) zero  // 9
 ```
 
 ### 5. Predecessor and subtraction
@@ -122,7 +120,7 @@ The engine reduces to normal form and then `format_value` recognizes the shape:
 - `λf. ((f a) b)` prints `(a, b)`, with each part formatted recursively.
 - Anything else prints as the normal form term.
 
-Warning: `false` and `zero` are both `λ?. λ?. ` with the second parameter returned, so they print the same (`0`). Use `iszero` or `if` to test a value, not the printed output. For example, `not true` prints `0`, which is the boolean `false`.
+Warning: `false` and `zero` have the same shape (the second parameter is returned), so they print the same (`0`). Use `iszero` or `if` to test a value, not the printed output. For example, `not true` prints `0`, which is the boolean `false`.
 
 ### 10. Checking results
 
@@ -189,12 +187,10 @@ times = λm. λn. ((m (plus n)) zero)
 (n m)   // основание m применено n раз к ...
 ```
 
-С соглашением `zero`/`one` удобна форма `((n m) f) x`. Используйте `exp` или `pow` только если они определены в вашем окружении. Возведение в степень в окружении по умолчанию записывается как `n m`.
-
-Пример: проверьте `((two three) incr) zero`, которое даёт `8` (три, применённое к `incr`, два раза):
+Пример: `two three` равно 3^2 = 9. Проверьте `((two three) incr) zero`, которое даёт `9` (`three incr` прибавляет 3, и это применяется три раза):
 
 ```
-((two three) incr) zero  // 8
+((two three) incr) zero  // 9
 ```
 
 ### 5. Предшественник и вычитание
