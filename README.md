@@ -31,6 +31,10 @@
 13. [VK bot commands in start.py](#en-bot)
 14. [Limitations and known issues](#en-limits)
 15. [Examples](#en-examples)
+16. [Regex](#en-regex)
+17. [Delays and Bounded Recursion](#en-delays)
+18. [Math and Conditionals](#en-math)
+19. [Multiple inputs and /newenv](#en-multi)
 
 <a id="en-overview"></a>
 
@@ -683,12 +687,361 @@ Bot custom command, in a DM for 2 hours:
 Reply `2` when asked for hours. Then send `double two`, which prints 4. Delete it with `/newenv double nil`.
 
 
-## Guides
+<a id="en-regex"></a>
 
-- [Regex](docs/regex.md)
-- [Delays and Bounded Recursion](docs/delays-and-recursion.md)
-- [Math and Conditionals](docs/math-and-conditionals.md)
-- [Multiple inputs and /newenv](docs/multiple-inputs.md)
+## 16. Regex
+
+The engine has two regex primitives, `__rmatch` and `__ifmatch`. They are not macros in `DEFAULT_ENV_SOURCE`. Only the primitives exist, so `ifmatch` and `rmatch` without the double underscore are not defined unless you define them yourself.
+
+### Arguments
+
+Both take the same two arguments, in this order:
+
+- `haystack`: the string to search.
+- `pattern`: the regular expression, written in lambda-friendly syntax.
+
+### Pattern decoding (`_decode_regex`)
+
+The pattern is decoded before it is passed to Python `re.search`:
+
+1. The braille blank `⠀` becomes a space.
+2. `~` becomes `.` (any character).
+3. `||` becomes a placeholder, then `|` (regex alternation).
+4. Any remaining single `|` is replaced alternately with `(` and `)`. So `a|b` becomes `a(b`, which is an invalid pattern. Write `a||b` for alternation.
+
+Because `(`, `)` and `.` cannot be written directly (the tokenizer treats them as syntax), groups and literal dots are not available through this syntax.
+
+The haystack also has `⠀` turned into a space before matching.
+
+### Return values
+
+- `__rmatch haystack pattern` returns the matched text as one name (spaces restored as `⠀`), or `nil` if nothing matches.
+- `__ifmatch haystack pattern` returns the Church boolean `true` (`λt. λf. t`) if there is a match, or `false` (`λt. λf. f`) if not.
+
+Because `__ifmatch` returns a Church boolean, you can pass it straight to `if`:
+
+```
+if (__ifmatch hello he~lo) yes no
+```
+
+This evaluates to the branch `yes`. Note that `format_value` prints `false` as `0`, so read the result with `if` rather than the printed value.
+
+### Errors
+
+An invalid Python regex raises `Invalid regex '<pattern>': <reason>`.
+
+### Examples
+
+```
+__rmatch hello he~lo          // matches "hello"
+__rmatch hello xyz            // nil
+__ifmatch hello ab||he        // true (alternation)
+__ifmatch cat dog             // false
+```
+
+### Security
+
+The regex primitives run on the host. Patterns are not limited in complexity, so a pathological pattern can be slow.
+
+<a id="en-delays"></a>
+
+## 17. Delays and Bounded Recursion
+
+This guide explains how to delay a computation in lambda calculus, how to force it, and how Church numerals drive bounded iteration (for example `fib`). The bot's own source (`main.py`, `handlers/start.py`) contains no recursion or delay primitives. Everything here is lambda calculus, evaluated by the engine.
+
+### 1. Wrapping a computation (thunk)
+
+An expression is delayed by putting it behind an abstraction whose parameter is not used:
+
+```
+λd. expr
+```
+
+The body `expr` is not needed until someone applies the function. The shape `λd. ...` is a thunk.
+
+The engine uses normal order reduction and reduces under binders, so the body of a lambda is also reduced. A thunk does not stop reduction inside its body. It only controls when the body is substituted into a larger context. Example: `λd. omega` where `omega` loops forever will still be reduced when the engine normalizes the term, so avoid thunks around non-terminating code.
+
+### 2. Forcing a thunk
+
+Forcing means applying the thunk to an argument. The usual argument is `I` (`λx. x`), since it returns whatever it is given:
+
+```
+(λd. plus two three) I        // forces the thunk, gives 5
+```
+
+The argument is ignored by `λd.`, so any value works. `I` is a convention.
+
+### 3. Conditional branch delay
+
+When only one branch of a conditional should run, wrap both branches and force the chosen one:
+
+```
+(if true (λd. one) (λd. two)) I        // gives 1
+(if false (λd. one) (λd. two)) I       // gives 2
+```
+
+`if` selects a function. Only that function is applied to `I`, so the unselected branch is never forced. Without the wrapping, both branches are arguments, and both would be normalized before the choice (see the note in section 1).
+
+### 4. Church numerals as repeaters
+
+A Church numeral `n` applies a function `n` times:
+
+```
+n f x = f (f ... (f x))   // n applications of f
+```
+
+The numeral is itself a loop of bounded length. Applying `three step init` runs `step` exactly three times. There is no infinite loop because the count is fixed when the numeral is built.
+
+### 5. Example: Fibonacci without a fixed-point combinator
+
+The default environment defines:
+
+```
+fibstep = λp. ((pair (second p)) ((plus (first p)) (second p)))
+fib     = λn. (first ((n fibstep) ((pair zero) one)))
+```
+
+The state is a pair `(a, b)`, starting at `(0, 1)`. Each `fibstep` maps `(a, b)` to `(b, a + b)`. Applying `fibstep` `n` times gives `(F(n), F(n+1))`, and `first` extracts `F(n)`.
+
+```
+fib zero     // 0
+fib one      // 1
+fib five     // 5
+```
+
+No recursion is needed. The number of steps is the numeral `n`, which is what makes the iteration bounded.
+
+### 6. Choosing between evaluation and delay
+
+- Use a plain argument when the value is cheap and always needed.
+- Use a thunk `λd. expr` when the value is only sometimes needed (for example one branch of a conditional).
+- Use a Church numeral with a step function when you need a fixed number of repetitions.
+
+<a id="en-math"></a>
+
+## 18. Math and Conditionals
+
+This guide covers Church numerals, arithmetic macros, Church exponentiation, Church booleans, `if`, and how results are printed by `format_value`. Macro definitions are from `DEFAULT_ENV_SOURCE`.
+
+### 1. Church numerals
+
+A numeral `n` is a function that applies `f` to `x` exactly `n` times:
+
+```
+zero  = λf. λx. x
+one   = λf. λx. (f x)
+two   = λf. λx. (f (f x))
+three = λf. λx. (f (f (f x)))
+```
+
+`zero` through `ten` are defined this way. The printer shows the count, so `two` prints `2`.
+
+### 2. Successor and addition
+
+```
+incr = λn. λf. λx. f (n f x)
+plus = λm. λn. ((m incr) n)
+```
+
+`incr` adds one application of `f`. `plus m n` applies `incr` `m` times to `n`.
+
+Step by step, `plus two three`:
+
+```
+((two incr) three)
+= (incr (incr three))
+= (incr four)
+= five
+```
+
+Prints `5`.
+
+### 3. Multiplication
+
+```
+times = λm. λn. ((m (plus n)) zero)
+```
+
+`times m n` adds `n` to zero, `m` times. Example: `times two three` gives `six`. Prints `6`.
+
+### 4. Church exponentiation
+
+In Church numerals, `m^n` is the exponent applied to the base: `n m`.
+
+```
+(n m)   // base m applied n times to ...
+```
+
+Example: `two three` is 3^2 = 9. To see the value, apply it to `incr` and `zero`. `three incr` adds 3, and applying that function three times adds 9 in total:
+
+```
+((two three) incr) zero  // 9
+```
+
+### 5. Predecessor and subtraction
+
+```
+pred = λn. λf. λx. (((n (λg. λh. (h (g f)))) (λu. x)) (λu. u))
+sub  = λm. λn. ((n pred) m)
+```
+
+`pred zero` stays `zero`. `sub m n` is truncated subtraction, so `sub two five` prints `0`.
+
+### 6. Zero test and equality
+
+```
+iszero = λn. ((n (λy. false)) true)
+numeq  = λm. λn. ((and (iszero ((sub m) n))) (iszero ((sub n) m)))
+```
+
+`iszero` returns `true` for zero, `false` otherwise. `numeq m n` is `true` when `m` and `n` are equal.
+
+### 7. Church booleans
+
+```
+true  = λx. λy. x
+false = λx. λy. y
+```
+
+`true` picks the first argument. `false` picks the second. They are used by `if`:
+
+```
+if = λp. λa. λb. ((p a) b)
+```
+
+```
+if true one two     // 1
+if false one two    // 2
+```
+
+### 8. Logic macros
+
+```
+and = λa. λb. ((a b) a)
+or  = λa. λb. ((a a) b)
+not = λb. ((b false) true)
+```
+
+Examples: `and true false` is `false`, which prints `0`. `or false true` is `true`, which prints `true`.
+
+### 9. How results are printed (`format_value`)
+
+The engine reduces to normal form and then `format_value` recognizes the shape:
+
+- `λf. λx. x` prints `0`, and so does `false` (see the warning below).
+- `λf. λx. f (f ... x)` with `n` applications of `f` prints `n`.
+- `λt. λf. t` prints `true`.
+- `λx. λt. λf. t` prints `nil`.
+- `λf. ((f a) b)` prints `(a, b)`, with each part formatted recursively.
+- Anything else prints as the normal form term.
+
+Warning: `false` and `zero` have the same shape (the second parameter is returned), so they print the same (`0`). Use `iszero` or `if` to test a value, not the printed output. For example, `not true` prints `0`, which is the boolean `false`.
+
+### 10. Checking results
+
+```
+plus two three       // 5
+times two three      // 6
+sub five two         // 3
+sub two five         // 0
+if (iszero zero) yes no
+```
+
+<a id="en-multi"></a>
+
+## 19. Multiple inputs and /newenv
+
+### 1. What counts as an input
+
+An input is a name that the engine asks for while a statement runs. The bot replies `<name> = ?` and uses your next message as the value. Two kinds of names are prompted:
+
+- a name that ends with `?`, such as `x?` or `y?` (always prompted, any length);
+- a single letter that passes `isalpha()`, such as `a` or `b` (Unicode letters are accepted).
+
+Any other free name is not prompted. It stays a free variable.
+
+A name is not prompted if it is already in the environment, or if a lambda in the same expression binds it.
+
+### 2. Two inputs with question suffixes
+
+```
+plus x? y?
+```
+
+The bot asks for `x?` first, then `y?`, one at a time. After both answers, it prints the sum. Each answer is evaluated as a lambda term, so a number like `3` becomes Church three, and `two` becomes Church two.
+
+### 3. Two single-letter inputs
+
+```
+plus a b
+```
+
+The bot asks `a = ?`, then `b = ?`. The result is the sum.
+
+### 4. Sequential prompting
+
+Inputs are asked in the order they are found in the expression, one per reply. You must answer each prompt before the statement runs. If you send a message that starts with `/`, it is treated as a command, not an answer, so the prompt stays open.
+
+### 5. Combining inputs in a single statement
+
+You can put both inputs in one expression, or spread them over statements with a name:
+
+```
+total = plus x? y?
+total
+```
+
+The first line asks for `x?` and `y?`, then stores the result in `total`. The second line prints it.
+
+Inputs are not stored between separate messages, except through a named result: the stored value only lives in the statement that asked for it.
+
+### 6. Making a two-input program
+
+Write a lambda that takes both values, then apply it to the inputs:
+
+```
+add2 = λa. λb. plus a b
+add2 x? y?
+```
+
+The `λa. λb.` parameters are bound by the lambda, so `a` and `b` are not prompted here. `x?` and `y?` are prompted.
+
+### 7. Defining a reusable command with /newenv
+
+`/newenv` stores a command for one chat (a subcommunity chat or your own DM). Syntax:
+
+```
+/newenv <name> = <stmt1>; <stmt2>; ...
+```
+
+The name can start with `/` (the slash is removed). It must contain only ASCII letters and digits. Statements are separated by `;`. `import <module>` is allowed for built-in modules.
+
+After a valid command, the bot asks:
+
+```
+⏳ How many hours should <name> live? (1–24)
+```
+
+Reply with a whole number from 1 to 24. The command is saved and expires after that many hours.
+
+Example:
+
+```
+/newenv /double = λx. plus x x
+6                     // reply to the hours question
+/double 3             // prints 6
+```
+
+Calling: send the command name, followed by an optional argument. With an argument, the bot applies the last statement to it. For `name = rhs`, it runs `name = (rhs arg)` and then prints `name`. Otherwise it runs `(last arg)`.
+
+Deleting: `/newenv <name> = nil` removes the command in the current chat.
+
+Notes:
+
+- Commands are per chat. A command defined in one chat is not visible in another.
+- Commands are only checked for syntax when defined. Runtime errors appear when the command is called.
+- Commands are re-evaluated on each call, so a `coin` in the body is random each time.
+- Expired commands are removed on the next lookup.
 
 [Back to top](#top)
 
@@ -719,6 +1072,10 @@ Reply `2` when asked for hours. Then send `double two`, which prints 4. Delete i
 13. [Команды бота ВКонтакте в start.py](#ru-bot)
 14. [Ограничения и известные проблемы](#ru-limits)
 15. [Примеры](#ru-examples)
+16. [Регулярные выражения](#ru-regex)
+17. [Задержки и ограниченная рекурсия](#ru-delays)
+18. [Арифметика и условия](#ru-math)
+19. [Несколько входных данных и /newenv](#ru-multi)
 
 <a id="ru-overview"></a>
 
@@ -1371,11 +1728,360 @@ if (__ifmatch cat dog||cat) found missing    печатает found
 На запрос часов ответьте `2`. Затем отправьте `double two`, что напечатает 4. Удалить: `/newenv double nil`.
 
 
-## Руководства
+<a id="ru-regex"></a>
 
-- [Регулярные выражения](docs/regex.md)
-- [Задержки и ограниченная рекурсия](docs/delays-and-recursion.md)
-- [Арифметика и условия](docs/math-and-conditionals.md)
-- [Несколько входных данных и /newenv](docs/multiple-inputs.md)
+## 16. Регулярные выражения
+
+В движке есть два регулярных примитива: `__rmatch` и `__ifmatch`. Это не макросы из `DEFAULT_ENV_SOURCE`. Существуют только примитивы, поэтому имена `ifmatch` и `rmatch` без двух подчёркиваний не определены, если вы не определили их сами.
+
+### Аргументы
+
+Оба принимают одинаковые два аргумента в таком порядке:
+
+- `haystack`: строка, в которой ищем.
+- `pattern`: регулярное выражение, записанное в синтаксисе, удобном для лямбда-выражений.
+
+### Декодирование шаблона (`_decode_regex`)
+
+Шаблон декодируется перед передачей в Python `re.search`:
+
+1. Брайлевский пробел `⠀` становится обычным пробелом.
+2. `~` становится `.` (любой символ).
+3. `||` становится `|` (альтернация в регулярном выражении).
+4. Оставшиеся одиночные `|` заменяются поочерёдно на `(` и `)`. Поэтому `a|b` превращается в `a(b`, что является некорректным шаблоном. Для альтернации пишите `a||b`.
+
+Поскольку `(`, `)` и `.` нельзя написать напрямую (токенизатор считает их синтаксисом), группы и литеральная точка через этот синтаксис недоступны.
+
+Строка поиска тоже проходит замену `⠀` на пробел.
+
+### Возвращаемые значения
+
+- `__rmatch haystack pattern` возвращает найденный текст как одно имя (пробелы возвращаются как `⠀`) или `nil`, если совпадений нет.
+- `__ifmatch haystack pattern` возвращает церковное булево `true` (`λt. λf. t`), если совпадение есть, и `false` (`λt. λf. f`), если нет.
+
+Поскольку `__ifmatch` возвращает церковское булево, его можно сразу передать в `if`:
+
+```
+if (__ifmatch hello he~lo) yes no
+```
+
+Результат равен ветке `yes`. `format_value` выводит `false` как `0`, поэтому результат лучше проверять через `if`, а не по выводу.
+
+### Ошибки
+
+Некорректное регулярное выражение вызывает `Invalid regex '<pattern>': <причина>`.
+
+### Примеры
+
+```
+__rmatch hello he~lo          // совпадение "hello"
+__rmatch hello xyz            // nil
+__ifmatch hello ab||he        // true (альтернация)
+__ifmatch cat dog             // false
+```
+
+### Безопасность
+
+Регулярные примитивы выполняются на хост-машине. Сложность шаблона не ограничена, поэтому патологический шаблон может работать медленно.
+
+<a id="ru-delays"></a>
+
+## 17. Задержки и ограниченная рекурсия
+
+Этот раздел объясняет, как отложить вычисление в лямбда-исчислении, как его запустить и как церковные числа управляют ограниченной итерацией (например, `fib`). Исходный код бота (`main.py`, `handlers/start.py`) не содержит рекурсии и примитивов задержки. Всё здесь является лямбда-исчислением, которое выполняет движок.
+
+### 1. Оборачивание вычисления (thunk)
+
+Выражение откладывается, если поместить его под абстракцию, параметр которой не используется:
+
+```
+λd. expr
+```
+
+Тело `expr` не нужно, пока функцию не применят. Конструкция `λd. ...` называется thunk.
+
+Движок использует нормальный порядок редукции и редуцирует под binder-ами, то есть тело лямбды тоже редуцируется. Thunk не останавливает редукцию внутри своего тела. Он только определяет, когда тело подставляется в большее выражение. Например, `λd. omega`, где `omega` зацикливается, всё равно будет редуцироваться при нормализации терма, поэтому не оборачивайте в thunk незавершающийся код.
+
+### 2. Запуск thunk
+
+Запуск означает применение thunk к аргументу. Обычно используют `I` (`λx. x`), так как он возвращает то, что получил:
+
+```
+(λd. plus two three) I        // запускает thunk, даёт 5
+```
+
+Аргумент игнорируется `λd.`, поэтому подойдёт любое значение. `I` является соглашением.
+
+### 3. Задержка ветки условия
+
+Если должна выполниться только одна ветка условия, оберните обе ветки и запустите выбранную:
+
+```
+(if true (λd. one) (λd. two)) I        // даёт 1
+(if false (λd. one) (λd. two)) I       // даёт 2
+```
+
+`if` выбирает функцию. Только она применяется к `I`, поэтому невыбранная ветка никогда не запускается. Без оборачивания обе ветки были бы аргументами и нормализовались бы до выбора (см. примечание в разделе 1).
+
+### 4. Церковные числа как повторители
+
+Церковное число `n` применяет функцию `n` раз:
+
+```
+n f x = f (f ... (f x))   // n применений f
+```
+
+Число само является циклом фиксированной длины. Выражение `three step init` выполняет `step` ровно три раза. Бесконечного цикла нет, потому что количество зафиксировано при построении числа.
+
+### 5. Пример: Фибоначчи без комбинатора неподвижной точки
+
+В окружении по умолчанию определено:
+
+```
+fibstep = λp. ((pair (second p)) ((plus (first p)) (second p)))
+fib     = λn. (first ((n fibstep) ((pair zero) one)))
+```
+
+Состояние это пара `(a, b)`, начинается с `(0, 1)`. Каждый `fibstep` переводит `(a, b)` в `(b, a + b)`. Применение `fibstep` `n` раз даёт `(F(n), F(n+1))`, а `first` извлекает `F(n)`.
+
+```
+fib zero     // 0
+fib one      // 1
+fib five     // 5
+```
+
+Рекурсия не нужна. Число шагов равно числу `n`, что и делает итерацию ограниченной.
+
+### 6. Выбор между вычислением и задержкой
+
+- Используйте обычный аргумент, если значение дешёвое и всегда нужно.
+- Используйте thunk `λd. expr`, если значение нужно не всегда (например, одна ветка условия).
+- Используйте церковное число с шаговой функцией, если нужно фиксированное число повторений.
+
+<a id="ru-math"></a>
+
+## 18. Арифметика и условия
+
+Этот раздел описывает церковные числа, арифметические макросы, церковное возведение в степень, церковные булевы значения, `if` и то, как результат выводит `format_value`. Определения макросов взяты из `DEFAULT_ENV_SOURCE`.
+
+### 1. Церковные числа
+
+Число `n` это функция, которая применяет `f` к `x` ровно `n` раз:
+
+```
+zero  = λf. λx. x
+one   = λf. λx. (f x)
+two   = λf. λx. (f (f x))
+three = λf. λx. (f (f (f x)))
+```
+
+`zero`, ..., `ten` определены так. Вывод показывает количество, поэтому `two` выводит `2`.
+
+### 2. Следующее число и сложение
+
+```
+incr = λn. λf. λx. f (n f x)
+plus = λm. λn. ((m incr) n)
+```
+
+`incr` добавляет одно применение `f`. `plus m n` применяет `incr` `m` раз к `n`.
+
+Пошагово, `plus two three`:
+
+```
+((two incr) three)
+= (incr (incr three))
+= (incr four)
+= five
+```
+
+Выводит `5`.
+
+### 3. Умножение
+
+```
+times = λm. λn. ((m (plus n)) zero)
+```
+
+`times m n` прибавляет `n` к нулю `m` раз. Пример: `times two three` даёт `six`. Выводит `6`.
+
+### 4. Церковное возведение в степень
+
+В церковных числах `m^n` это число `n`, применённое к основанию `m`: `n m`.
+
+```
+(n m)   // основание m применено n раз к ...
+```
+
+Пример: `two three` равно 3^2 = 9. Проверьте `((two three) incr) zero`, которое даёт `9` (`three incr` прибавляет 3, и это применяется три раза):
+
+```
+((two three) incr) zero  // 9
+```
+
+### 5. Предшественник и вычитание
+
+```
+pred = λn. λf. λx. (((n (λg. λh. (h (g f)))) (λu. x)) (λu. u))
+sub  = λm. λn. ((n pred) m)
+```
+
+`pred zero` остаётся `zero`. `sub m n` это вычитание с обрезанием до нуля, поэтому `sub two five` выводит `0`.
+
+### 6. Проверка на ноль и равенство
+
+```
+iszero = λn. ((n (λy. false)) true)
+numeq  = λm. λn. ((and (iszero ((sub m) n))) (iszero ((sub n) m)))
+```
+
+`iszero` возвращает `true` для нуля, иначе `false`. `numeq m n` равно `true`, если `m` и `n` равны.
+
+### 7. Церковные булевы значения
+
+```
+true  = λx. λy. x
+false = λx. λy. y
+```
+
+`true` выбирает первый аргумент, `false` выбирает второй. Они используются в `if`:
+
+```
+if = λp. λa. λb. ((p a) b)
+```
+
+```
+if true one two     // 1
+if false one two    // 2
+```
+
+### 8. Логические макросы
+
+```
+and = λa. λb. ((a b) a)
+or  = λa. λb. ((a a) b)
+not = λb. ((b false) true)
+```
+
+Примеры: `and true false` даёт `false`, выводится `0`. `or false true` даёт `true`, выводится `true`.
+
+### 9. Как выводятся результаты (`format_value`)
+
+Движок приводит терм к нормальной форме, затем `format_value` распознаёт форму:
+
+- `λf. λx. x` выводит `0`, так же как `false` (см. предупреждение ниже).
+- `λf. λx. f (f ... x)` с `n` применениями `f` выводит `n`.
+- `λt. λf. t` выводит `true`.
+- `λx. λt. λf. t` выводит `nil`.
+- `λf. ((f a) b)` выводит `(a, b)`, части форматируются рекурсивно.
+- Всё остальное выводится как терм в нормальной форме.
+
+Предупреждение: `false` и `zero` имеют одинаковую форму (возвращается второй параметр), поэтому выводятся одинаково (`0`). Для проверки значения используйте `iszero` или `if`, а не вывод. Например, `not true` выводит `0`, что является булевым `false`.
+
+### 10. Проверка результатов
+
+```
+plus two three       // 5
+times two three      // 6
+sub five two         // 3
+sub two five         // 0
+if (iszero zero) yes no
+```
+
+<a id="ru-multi"></a>
+
+## 19. Несколько входных данных и /newenv
+
+### 1. Что считается входным данным
+
+Входной данный это имя, которое движок спрашивает во время выполнения выражения. Бот отвечает `<имя> = ?` и использует ваш следующий текст как значение. Спрашиваются два вида имён:
+
+- имя, заканчивающееся на `?`, например `x?` или `y?` (всегда спрашивается, любой длины);
+- одна буква, проходящая `isalpha()`, например `a` или `b` (принимаются буквы Unicode).
+
+Любое другое свободное имя не запрашивается и остаётся свободной переменной.
+
+Имя не запрашивается, если оно уже есть в окружении или связано лямбдой в том же выражении.
+
+### 2. Два входных данных с суффиксом `?`
+
+```
+plus x? y?
+```
+
+Бот спрашивает сначала `x?`, затем `y?`, по одному. После обоих ответов он печатает сумму. Каждый ответ вычисляется как лямбда-терм, поэтому `3` становится церковным три, а `two` — церковным два.
+
+### 3. Два входных данных-буквы
+
+```
+plus a b
+```
+
+Бот спрашивает `a = ?`, затем `b = ?`. Результат сумма.
+
+### 4. Последовательный запрос
+
+Входные данные запрашиваются в порядке появления в выражении, по одному ответу за раз. Нужно ответить на каждый запрос до запуска выражения. Сообщение, начинающееся с `/`, считается командой, а не ответом, поэтому запрос остаётся активным.
+
+### 5. Комбинирование входных в одном утверждении
+
+Можно записать оба входа в одном выражении или разбить их по утверждениям с именем:
+
+```
+total = plus x? y?
+total
+```
+
+Первая строка запрашивает `x?` и `y?`, затем сохраняет результат в `total`. Вторая строка его печатает.
+
+Входные данные не сохраняются между отдельными сообщениями, кроме именованного результата: значение живёт только в выражении, которое его запросило.
+
+### 6. Программа с двумя входами
+
+Напишите лямбду, которая принимает оба значения, и примените её к входам:
+
+```
+add2 = λa. λb. plus a b
+add2 x? y?
+```
+
+Параметры `λa. λb.` связываются лямбдой, поэтому `a` и `b` здесь не запрашиваются. `x?` и `y?` запрашиваются.
+
+### 7. Определение повторно используемой команды через /newenv
+
+`/newenv` сохраняет команду для одной беседы (подсообщества или ваш личный диалог с ботом). Синтаксис:
+
+```
+/newenv <имя> = <stmt1>; <stmt2>; ...
+```
+
+Имя может начинаться с `/` (слэш удаляется). Оно должно содержать только латинские буквы и цифры. Утверждения разделяются `;`. Для встроенных модулей разрешён `import <модуль>`.
+
+После корректной команды бот спрашивает:
+
+```
+⏳ How many hours should <имя> live? (1–24)
+```
+
+Ответьте целым числом от 1 до 24. Команда сохраняется и истекает через указанное количество часов.
+
+Пример:
+
+```
+/newenv /double = λx. plus x x
+6                     // ответ на вопрос о часах
+/double 3             // печатает 6
+```
+
+Вызов: отправьте имя команды и аргумент (необязательный). Если аргумент есть, бот применяет последний утверждение к нему. Для `name = rhs` он выполняет `name = (rhs arg)` и печатает `name`. Иначе выполняет `(last arg)`.
+
+Удаление: `/newenv <имя> = nil` удаляет команду в текущей беседе.
+
+Заметки:
+
+- Команды закреплены за беседой. Команда, заданная в одной беседе, не видна в другой.
+- Команды проверяются только по синтаксису при определении. Ошибки выполнения появляются при вызове.
+- Команда перевычисляется при каждом вызове, поэтому `coin` в теле каждый раз случайный.
+- Истёкшие команды удаляются при следующем поиске.
 
 [Наверх](#top)
