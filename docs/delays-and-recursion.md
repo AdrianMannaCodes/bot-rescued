@@ -76,6 +76,43 @@ No recursion is needed. The number of steps is the numeral `n`, which is what ma
 - Use a thunk `λd. expr` when the value is only sometimes needed (for example one branch of a conditional).
 - Use a Church numeral with a step function when you need a fixed number of repetitions.
 
+### 7. Creating Delays (Church-Numeral Step Burning)
+
+Because pure Lambda Calculus has no built-in sleep() or system clock, VKLambda creates delays by burning β-reduction steps using Church numerals before returning a value.
+
+How It Works:
+
+A Church numeral N applies a function f to an argument x exactly N times:
+
+```
+N f x = f(f(...f(x)...))   (N times)
+```
+
+When you pass the identity function (λx. x) (or I) as f and your target expression as x, the evaluator performs N β-reduction steps before returning your value unchanged:
+
+```
+(((ten two) (λx. x)) Hello!)
+```
+
+Controlling Delay Duration with Church Exponentiation:
+
+In Church encoding, applying one Church numeral to another computes exponentiation (B^A):
+
+- `(two ten)` -> 10^2 = 100 reduction steps (tiny pause)
+- `(ten two)` -> 2^10 = 1,024 reduction steps (~0.5–1 second pause)
+- `(four (two four))` -> (2^4)^4 = 16^4 = 65,536 reduction steps (~1–2 second pause)
+
+Reusable wait Helper:
+
+```
+wait = (λn. (λv. ((n I) v)));
+((wait (four (two four))) Ready!)
+```
+
+Important Safeguard (max_steps = 200,000):
+
+VKLambda's evaluate() loop enforces a max_steps=200000 limit to prevent infinite loops from freezing the bot. Keep delay exponents below 200,000 steps (such as `(four (two four))` = 65,536) so the delay completes cleanly without triggering "Evaluation limit reached".
+
 ---
 
 ## Русский
@@ -149,5 +186,42 @@ fib five     // 5
 - Используйте обычный аргумент, если значение дешёвое и всегда нужно.
 - Используйте thunk `λd. expr`, если значение нужно не всегда (например, одна ветка условия).
 - Используйте церковное число с шаговой функцией, если нужно фиксированное число повторений.
+
+### 7. Создание задержек (сжигание шагов через церковные числа)
+
+Поскольку в чистом лямбда-исчислении нет встроенного sleep() или системных часов, VKLambda создаёт задержки, сжигая шаги β-редукции с помощью церковных чисел, прежде чем вернуть значение.
+
+Как это работает:
+
+Церковное число N применяет функцию f к аргументу x ровно N раз:
+
+```
+N f x = f(f(...f(x)...))   (N раз)
+```
+
+Если передать тождественную функцию (λx. x) (или I) как f, а целевое выражение как x, вычислитель выполнит N шагов β-редукции, прежде чем вернуть ваше значение без изменений:
+
+```
+(((ten two) (λx. x)) Hello!)
+```
+
+Управление длительностью задержки через церковное возведение в степень:
+
+В церковном кодировании применение одного церковного числа к другому вычисляет возведение в степень (B^A):
+
+- `(two ten)` -> 10^2 = 100 шагов редукции (короткая пауза)
+- `(ten two)` -> 2^10 = 1 024 шага редукции (пауза около 0,5–1 секунды)
+- `(four (two four))` -> (2^4)^4 = 16^4 = 65 536 шагов редукции (пауза около 1–2 секунд)
+
+Повторно используемый помощник wait:
+
+```
+wait = (λn. (λv. ((n I) v)));
+((wait (four (two four))) Ready!)
+```
+
+Важная защита (max_steps = 200 000):
+
+Цикл evaluate() в VKLambda ограничен max_steps=200000, чтобы бесконечные циклы не заморозили бота. Держите показатели задержек ниже 200 000 шагов (например, `(four (two four))` = 65 536), чтобы задержка завершалась без ошибки "Evaluation limit reached".
 
 [Наверх](#delays-and-bounded-recursion--задержки-и-ограниченная-рекурсия)
