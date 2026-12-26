@@ -27,7 +27,7 @@
 9. [The coin value](#en-coin)
 10. [Church environment (DEFAULT_ENV_SOURCE)](#en-church)
 11. [Built-in modules and primitives](#en-primitives)
-12. [Interactive input](#en-input)
+12. [Types of inputs](#en-input)
 13. [VK bot commands in start.py](#en-bot)
 14. [Limitations and known issues](#en-limits)
 15. [Examples](#en-examples)
@@ -70,10 +70,11 @@ The main internal parts are:
 | `_expand_env` | Replaces free names with environment values, and resolves `coin` (sections 7 and 9). |
 | `evaluate` / `reduce_once` | Normal order reduction, one step at a time. |
 | `_substitute`, `_fresh_var`, `_free_vars` | Capture-avoiding substitution. |
+| `_unbound_vars` | Finds the free names that should be asked for as inputs (section 12). |
 | `format_value` | Turns a reduced term into a readable value (section 8). |
 | `DEFAULT_ENV_SOURCE`, `build_default_env` | The Church encoding library (section 10). |
 | `BUILTIN_MODULES`, `_exec_fetch`, `_exec_rmatch`, `_exec_ifmatch` | Optional modules and primitives (section 11). |
-| `run_source` | Splits input into statements and runs them (section 6). |
+| `run_source` | Splits input into statements, asks for inputs, and runs them (sections 6 and 12). |
 
 <a id="en-syntax"></a>
 
@@ -467,17 +468,80 @@ Primitives run on the host machine. `fetch` can request any URL the host can rea
 
 <a id="en-input"></a>
 
-## 12. Interactive input
+## 12. Types of inputs
 
-When the bot evaluates a statement, unbound names can be supplied during the conversation. A name is asked for only if all of these hold:
+An input is a name that the engine asks the user for while a statement is running. The bot replies `<name> = ?`, and the user's next message is the value for that name.
 
-- it is a single ASCII letter (for example `a`), or a name ending in `?` (for example `x?`);
-- it is not bound in the environment, and not bound by a lambda in the same expression;
-- it is not `coin`, and not a primitive name.
+The rules come from two functions in `module.py`.
 
-Longer unbound names such as `foo` are not asked for. They stay free and are printed as themselves.
+`_unbound_vars(expr, env, bound=set())` scans an expression for free variables. For each name it sets:
 
-The bot replies `<name> = ?`. The next message from the same chat is parsed and evaluated as the value, then stored in the environment for that evaluation.
+- `is_single_letter = len(expr.name) == 1 and expr.name.isalpha()`
+- `is_question = expr.name.endswith("?")`
+
+A name is treated as an interactive input only if all of these hold:
+
+- it is not in `bound` (it is not bound by a lambda in the same expression);
+- it is not in `env` (it is not already defined);
+- `is_single_letter` or `is_question` is true.
+
+`run_source(source, env=None, on_input=None)` calls `_unbound_vars` before it evaluates each statement. For each name it returned:
+
+1. If the name is not in `env`, it calls `raw_val = on_input(var_name)`, which prompts the user.
+2. It parses and normalizes `raw_val`, evaluates the result with `env`, and stores the result in `env[var_name]`.
+
+A free name that satisfies neither rule is not prompted. It stays an ordinary free variable in the expression.
+
+### 12.1 Question suffix inputs
+
+A name that ends with `?` is always a prompt input, regardless of its length. Examples: `x?`, `prompt?`, `name?`.
+
+```
+plus x? two          bot asks: x? = ?
+3                    reply, then prints 5
+```
+
+The `?` is part of the name. The name `x?` is stored under `x?`, not `x`, so `x` is still undefined afterwards.
+
+Because the rule only checks the last character, a name that is only `?` also satisfies it. Such a name is prompted as `? = ?`.
+
+### 12.2 Single-letter inputs
+
+A name of exactly one character that passes `str.isalpha()` is a prompt input. Examples: `a`, `b`, `x`.
+
+`isalpha()` accepts any Unicode letter, not only ASCII. So a single Cyrillic letter such as `а` is also prompted.
+
+```
+plus a two           bot asks: a = ?
+three                reply, then prints 5
+```
+
+A single digit or symbol is not prompted. Digits and punctuation fail `isalpha()`.
+
+### 12.3 Undefined variables
+
+A free name that is longer than one character and does not end with `?` is not prompted. It is an undefined variable. The engine treats it as follows:
+
+- Parsing: the tokenizer creates a `Var` node for it, the same as any other name. Parsing does not check whether the name is defined.
+- Environment lookup: `_expand_env` replaces a name only if it exists in `env`. Otherwise the `Var` is left as it is.
+- Evaluation: the free `Var` is not a function and cannot be reduced, so it stays in the result as a symbol. It is printed by name.
+
+Examples:
+
+```
+foo                  prints foo
+plus foo two         prints a term that still contains foo, not a number
+```
+
+In `plus foo two`, `plus` is defined in `env`, so it is expanded. `foo` is not defined and is not prompted, so it remains in the result as a symbol. The final output is an unevaluated term containing `foo`.
+
+A name that is defined in `env` is never prompted, even if it is one letter. A name bound by a lambda in the same expression is never prompted either:
+
+```
+λa. plus a two      a is bound by the lambda, so no prompt is shown
+```
+
+If you want a longer name to be asked for, end it with `?` (section 12.1) or define it with an assignment first.
 
 <a id="en-bot"></a>
 
@@ -490,7 +554,7 @@ The VK bot uses the same engine. Its rules are:
 - A message that starts with `/` is a bot command, not lambda code.
 - Results are joined with new lines. If the input was normalized and has no `;`, the reply shows the normalized form, an arrow `→`, and the result.
 - Errors are returned as `Error: <message>`.
-- When the engine asks for an unbound name, the bot replies `<name> = ?` (section 12). A pending request is cleared after success or error.
+- When the engine asks for an input, the bot replies `<name> = ?` (section 12). A pending request is cleared after success or error.
 
 ### 13.1 /newenv
 
@@ -536,7 +600,7 @@ Calling a command: `<name> <argument>` applies the stored body to the argument. 
 - Normal order reduces under binders and reduces unused arguments too. Terms that have a normal form may still be slow, and non-terminating terms stop at 200000 steps.
 - Each step scans the whole term, so large computations are slow.
 - Assignments are evaluated immediately.
-- Multi-character unbound names are not prompted (section 12).
+- Multi-character undefined names are not prompted (section 12.3).
 - Expressions deeper than the recursion limit (set to 20000 in `module.py`) raise `RecursionError`, which is not a `LambdaCalculusError`.
 
 ### Regex and fetch
@@ -653,7 +717,7 @@ Reply `2` when asked for hours. Then send `double two`, which prints 4. Delete i
 9. [Значение coin](#ru-coin)
 10. [Церковное окружение (DEFAULT_ENV_SOURCE)](#ru-church)
 11. [Встроенные модули и примитивы](#ru-primitives)
-12. [Интерактивный ввод](#ru-input)
+12. [Типы входных данных](#ru-input)
 13. [Команды бота ВКонтакте в start.py](#ru-bot)
 14. [Ограничения и известные проблемы](#ru-limits)
 15. [Примеры](#ru-examples)
@@ -696,10 +760,11 @@ Vklambda это движок чистого нетипизированного �
 | `_expand_env` | Заменяет свободные имена значениями окружения и обрабатывает `coin` (разделы 7 и 9). |
 | `evaluate` / `reduce_once` | Редукция по нормальному порядку, по одному шагу. |
 | `_substitute`, `_fresh_var`, `_free_vars` | Подстановка без захвата переменных. |
+| `_unbound_vars` | Находит свободные имена, которые нужно запросить как входные данные (раздел 12). |
 | `format_value` | Превращает редуцированный терм в читаемое значение (раздел 8). |
 | `DEFAULT_ENV_SOURCE`, `build_default_env` | Библиотека кодировок Чёрча (раздел 10). |
 | `BUILTIN_MODULES`, `_exec_fetch`, `_exec_rmatch`, `_exec_ifmatch` | Необязательные модули и примитивы (раздел 11). |
-| `run_source` | Делит ввод на инструкции и выполняет их (раздел 6). |
+| `run_source` | Делит ввод на инструкции, запрашивает входные данные и выполняет их (разделы 6 и 12). |
 
 <a id="ru-syntax"></a>
 
@@ -1093,17 +1158,80 @@ plus c two           всегда используется один и тот ж
 
 <a id="ru-input"></a>
 
-## 12. Интерактивный ввод
+## 12. Типы входных данных
 
-Когда бот вычисляет инструкцию, несвязанные имена можно задать в ходе диалога. Имя запрашивается, только если выполняются все условия:
+Входные данные это имя, которое движок запрашивает у пользователя во время выполнения инструкции. Бот отвечает `<имя> = ?`, а следующее сообщение пользователя становится значением этого имени.
 
-- это одна латинская буква (например `a`) или имя, оканчивающееся на `?` (например `x?`);
-- оно не связано в окружении и не связано лямбдой в том же выражении;
-- это не `coin` и не имя примитива.
+Правила берутся из двух функций в `module.py`.
 
-Более длинные несвязанные имена, например `foo`, не запрашиваются. Они остаются свободными и печатаются как есть.
+`_unbound_vars(expr, env, bound=set())` ищет в выражении свободные имена. Для каждого имени задаются:
 
-Бот отвечает `<имя> = ?`. Следующее сообщение из того же чата разбирается и вычисляется как значение, затем сохраняется в окружении на время этого вычисления.
+- `is_single_letter = len(expr.name) == 1 and expr.name.isalpha()`
+- `is_question = expr.name.endswith("?")`
+
+Имя считается интерактивным входом, только если выполнены все условия:
+
+- оно не находится в `bound` (то есть не связано лямбдой в том же выражении);
+- оно не находится в `env` (то есть ещё не определено);
+- истинно `is_single_letter` или `is_question`.
+
+`run_source(source, env=None, on_input=None)` вызывает `_unbound_vars` перед вычислением каждой инструкции. Для каждого возвращённого имени:
+
+1. Если имени нет в `env`, вызывается `raw_val = on_input(var_name)`, который запрашивает ввод у пользователя.
+2. `raw_val` разбирается и нормализуется, затем вычисляется с `env`, а результат сохраняется в `env[var_name]`.
+
+Свободное имя, которое не удовлетворяет ни одному правилу, не запрашивается. Оно остаётся обычной свободной переменной в выражении.
+
+### 12.1 Входные данные с суффиксом-вопросом
+
+Имя, оканчивающееся на `?`, всегда является запрашиваемым входом, независимо от длины. Примеры: `x?`, `prompt?`, `name?`.
+
+```
+plus x? two          бот спрашивает: x? = ?
+3                    ответ, затем печатает 5
+```
+
+Символ `?` является частью имени. Имя `x?` сохраняется под именем `x?`, а не `x`, поэтому `x` после этого остаётся неопределённым.
+
+Поскольку правило проверяет только последний символ, имя, состоящее из одного `?`, тоже подходит. Такое имя запрашивается как `? = ?`.
+
+### 12.2 Однобуквенные входные данные
+
+Имя ровно из одного символа, для которого `str.isalpha()` истинно, является запрашиваемым входом. Примеры: `a`, `b`, `x`.
+
+`isalpha()` принимает любую букву Unicode, а не только ASCII. Поэтому одна кириллическая буква, например `а`, тоже запрашивается.
+
+```
+plus a two           бот спрашивает: a = ?
+three                ответ, затем печатает 5
+```
+
+Одиночная цифра или символ не запрашиваются. Цифры и знаки препинания не проходят `isalpha()`.
+
+### 12.3 Неопределённые переменные
+
+Свободное имя длиннее одного символа, которое не оканчивается на `?`, не запрашивается. Это неопределённая переменная. Движок обрабатывает её так:
+
+- Разбор: токенизатор создаёт для неё узел `Var`, как и для любого другого имени. Разбор не проверяет, определено ли имя.
+- Поиск в окружении: `_expand_env` заменяет имя, только если оно есть в `env`. Иначе `Var` остаётся без изменений.
+- Вычисление: свободная `Var` не является функцией и не редуцируется, поэтому остаётся в результате как символ. Печатается по имени.
+
+Примеры:
+
+```
+foo                  печатает foo
+plus foo two         печатает терм, который всё ещё содержит foo, а не число
+```
+
+В `plus foo two` имя `plus` определено в `env`, поэтому раскрывается. `foo` не определено и не запрашивается, поэтому остаётся в результате как символ. Итог это невычисленный терм, содержащий `foo`.
+
+Имя, определённое в `env`, никогда не запрашивается, даже если оно из одной буквы. Имя, связанное лямбдой в том же выражении, тоже никогда не запрашивается:
+
+```
+λa. plus a two      a связано лямбдой, поэтому запрос не показывается
+```
+
+Если нужно, чтобы длинное имя запрашивалось, оканчивайте его на `?` (раздел 12.1) или сначала задайте его присваиванием.
 
 <a id="ru-bot"></a>
 
@@ -1116,7 +1244,7 @@ plus c two           всегда используется один и тот ж
 - Сообщение, начинающееся с `/`, является командой бота, а не лямбда-кодом.
 - Результаты выводятся с переносами строк. Если ввод был нормализован и в нём нет `;`, ответ показывает нормализованную форму, стрелку `→` и результат.
 - Ошибки возвращаются как `Error: <сообщение>`.
-- Когда движок запрашивает несвязанное имя, бот отвечает `<имя> = ?` (раздел 12). Ожидание очищается после успеха или ошибки.
+- Когда движок запрашивает входные данные, бот отвечает `<имя> = ?` (раздел 12). Ожидание очищается после успеха или ошибки.
 
 ### 13.1 /newenv
 
@@ -1162,7 +1290,7 @@ plus c two           всегда используется один и тот ж
 - Нормальный порядок редуцирует под связывателями и тоже редуцирует неиспользуемые аргументы. Термы, у которых есть нормальная форма, могут считаться медленно, а незавершающиеся термы останавливаются на 200000 шагах.
 - Каждый шаг просматривает весь терм, поэтому большие вычисления медленные.
 - Присваивания вычисляются сразу.
-- Несвязанные имена из нескольких символов не запрашиваются (раздел 12).
+- Многосимвольные неопределённые имена не запрашиваются (раздел 12.3).
 - Выражения глубже предела рекурсии (в `module.py` он равен 20000) вызывают `RecursionError`, который не является `LambdaCalculusError`.
 
 ### Регулярные выражения и fetch
