@@ -18,189 +18,344 @@
 
 1. [Overview](#en-overview)
 2. [Repository layout](#en-layout)
-3. [Interpreter files](#en-files)
+3. [Interpreter module](#en-module)
 4. [Syntax](#en-syntax)
-5. [Statements](#en-statements)
-6. [Reduction rules](#en-reduction)
-7. [Output format](#en-output)
-8. [Church encodings and DEFAULT_ENV_SOURCE](#en-church)
-9. [Built-in modules and primitives](#en-primitives)
-10. [Interactive input](#en-input)
-11. [REPL and command line](#en-repl)
-12. [Telegram-style bot commands in start.py](#en-bot)
-13. [Limitations and known issues](#en-limits)
-14. [Examples](#en-examples)
-15. [Setup](#en-setup)
+5. [Abstract syntax tree](#en-ast)
+6. [Statements](#en-statements)
+7. [Evaluation](#en-evaluation)
+8. [Output formatting and value representation](#en-output)
+9. [The coin value](#en-coin)
+10. [Church environment (DEFAULT_ENV_SOURCE)](#en-church)
+11. [Built-in modules and primitives](#en-primitives)
+12. [Interactive input](#en-input)
+13. [VK bot commands in start.py](#en-bot)
+14. [Limitations and known issues](#en-limits)
+15. [Examples](#en-examples)
+16. [Setup](#en-setup)
 
 <a id="en-overview"></a>
 
 ## 1. Overview
 
-Vklambda (also shown as Lambster Calculus in the REPL) is a pure lambda calculus interpreter written in Python. It has two parts:
+Vklambda is a pure untyped lambda calculus engine written in Python. It parses a lambda term, reduces it with normal order reduction, and prints the result in a readable form. The engine has no concept of types, and every value is a function.
 
-- `module.py`: parser, substitution, normal order reduction, primitives, and the default environment.
-- `run.py`: a file runner and an interactive REPL.
-
-The VK community bot in `MyTool/handlers/start.py` imports `module.py` and exposes the same language in chat, with a custom command feature (`/newenv`).
+The engine is used by the VK community bot (built with vkbottle). Users type lambda expressions or statements into a VK chat, and the bot replies with the result. The bot adds per-chat custom commands (`/newenv`) on top of the engine.
 
 <a id="en-layout"></a>
 
 ## 2. Repository layout
 
-- `MyTool/main.py`: bot entry point. Imports `config` (not committed), registers handlers from `handlers/start.py`, `handlers/echo.py`, `handlers/states.py`, `handlers/states2.py`, `keyboards/project.py`, and runs polling.
+- `MyTool/main.py`: bot entry point. Imports `config` (not committed), registers handlers from `handlers/start.py`, `handlers/echo.py`, `handlers/states.py`, `handlers/states2.py` and `keyboards/project.py`, then starts polling.
 - `MyTool/handlers/start.py`: all lambda chat logic. It adds `~/Desktop/Lambda Calculus` to `sys.path` and imports `module`.
-- `MyTool/apex.py`: a separate small vkbottle bot (greet, dice, passcode, word count).
+- `MyTool/apex.py`: a separate small vkbottle bot (greeting, dice, passcode, word count). It does not use the engine.
 - `MyTool/bot_text.py`: static reply strings.
 - `MyTool/keyboards/`, `MyTool/handlers/states*.py`, `MyTool/utils/logger.py`: supporting bot modules.
 - `bot.xcodeproj/`: Xcode project folder.
 
-The interpreter files `module.py` and `run.py` are not stored in this repository. They must be placed in the `Lambda Calculus` folder on the host.
+The engine file `module.py` is not stored in this repository. It must be placed in the `Lambda Calculus` folder on the host machine.
 
-<a id="en-files"></a>
+<a id="en-module"></a>
 
-## 3. Interpreter files
+## 3. Interpreter module
 
-| File | Role |
+All engine logic is in `module.py`. The bot uses these public names: `parse`, `evaluate`, `run_source`, `normalize_lambda`, `build_default_env`, `format_value`, `BUILTIN_MODULES`, `LambdaCalculusError`.
+
+The main internal parts are:
+
+| Part | Role |
 |---|---|
-| `module.py` | Data types `Var`, `Lambda`, `Apply`; `parse`; `evaluate`; `_substitute`; `_expand_env`; `_fresh_var`; `format_value`; `DEFAULT_ENV_SOURCE`; `BUILTIN_MODULES`; primitives `__fetch`, `__rmatch`, `__ifmatch`; `run_source`; `LambdaCalculusError`. |
-| `run.py` | `run_file` (runs a file, default `lambda.lc`), `run_repl` (interactive), `read_line_with_autocorrect` (turns typed `\lambda` into `λ` while typing). |
+| `tokenize` | Splits text into tokens: `λ`, `(`, `)`, `.`, and names. |
+| `parse` / `parse_expr` | Builds the AST from tokens. |
+| `Var`, `Lambda`, `Apply` | The three AST node types (section 5). |
+| `_expand_env` | Replaces free names with environment values, and resolves `coin` (sections 7 and 9). |
+| `evaluate` / `reduce_once` | Normal order reduction, one step at a time. |
+| `_substitute`, `_fresh_var`, `_free_vars` | Capture-avoiding substitution. |
+| `format_value` | Turns a reduced term into a readable value (section 8). |
+| `DEFAULT_ENV_SOURCE`, `build_default_env` | The Church encoding library (section 10). |
+| `BUILTIN_MODULES`, `_exec_fetch`, `_exec_rmatch`, `_exec_ifmatch` | Optional modules and primitives (section 11). |
+| `run_source` | Splits input into statements and runs them (section 6). |
 
 <a id="en-syntax"></a>
 
 ## 4. Syntax
 
-### Abstraction
+This section explains how text becomes a term. The rules are the ones implemented in `tokenize` and `parse_expr`.
 
-Write an abstraction as `λparam. body`. The lambda character can also be written as `\lambda`, `Λ`, or `𝜆`. `normalize_lambda` converts all of them to `λ` before parsing.
+### 4.1 What a lambda abstraction is
 
-A plain backslash is not a lambda. `\x. x` is not a function, because only the exact text `\lambda` is replaced. Use `λx. x` or `\lambda x. x`.
+An abstraction (also called a lambda or a function) is written `λx. body`. It means: "a function that takes one argument, names it `x`, and returns `body`, where every occurrence of `x` in `body` is replaced by the argument when the function is applied".
 
-After `λ` the parameter is the next token, which can be a multi-character name. The `.` must follow the parameter immediately (spaces are allowed). The body extends as far to the right as possible, until an unmatched `)` or the end of the statement.
+- `x` is the parameter. It is a name that stands for the argument.
+- `body` is an expression that may use `x`.
+- `λ` introduces the parameter. The dot `.` separates the parameter from the body.
+
+For example, `λx. x` is the identity function. Applying it to `y` gives `y`. `λx. λy. x` is a function that takes `x` and returns another function. That inner function ignores its argument and always gives back the first `x`.
+
+The lambda character can be typed as `λ`, `\lambda`, `Λ`, or `𝜆`. `normalize_lambda` converts all of these to `λ` before parsing. A plain backslash by itself is not a lambda: `\x. x` is read as the name `\x`, then a dot that is dropped, then `x`. Use `λx. x` or `\lambda x. x`.
+
+### 4.2 The parameter
+
+The parameter is the single token that comes directly after `λ`. Tokens are separated by whitespace, parentheses, or the `λ` and `.` characters.
+
+- `λx. x` has parameter `x`.
+- `λxy. x` has one parameter named `xy`. It is not two parameters. Multi-parameter shorthand like `λx y. x` is not supported and gives the error `Expected '.' after λx`.
+- Write nested abstractions instead: `λx. λy. x`.
+- Whitespace may appear between `λ` and the parameter: `λ x. x` works.
+- The dot must come immediately after the parameter. `λx. x` works. `λx .x` fails, because the space makes the dot a dropped character and the parser sees no dot after `x`.
+
+### 4.3 The body: how far it extends
+
+The body of an abstraction extends as far to the right as possible. It stops only at an unmatched `)` or at the end of the statement.
 
 ```
-λx. x y        is   λx.(x y)
-(λx. x) y      is   application of the identity to y
+λx. x y          is   λx. (x y)            the body is the application x y
+λx. f x λy. y   is   λx. (f x (λy. y))   the body includes everything to the right
+(λx. x) y        is   ((λx. x) y)           parentheses end the body early
 ```
 
-### Application
+Because the body is greedy, `λx. f x` is not `(λx. f) x`. If you want the lambda to end before a following argument, wrap it in parentheses.
 
-Application is written by juxtaposition and is left associative: `f a b c` means `((f a) b) c`.
+### 4.4 Application: what whitespace means
 
-### Parentheses
+Application is written by placing two expressions next to each other, separated by whitespace. `f a` means "apply `f` to `a`".
 
-`(` and `)` group expressions. Parentheses must balance. A missing `)` gives `Missing closing ')'`. An extra `)` gives `Unexpected ')'`.
+Application is left associative. `f a b c` means `((f a) b) c`. The first argument is applied first, then the next.
 
-### Names
+```
+f a b c          is   (((f a) b) c)
+plus two three   is   ((plus two) three)
+```
 
-A name is any run of characters that does not contain whitespace, `(`, `)`, `λ`, or a dot that follows a lambda parameter. Names like `pair`, `x1`, `hel~o`, `a\b`, `yes?` are all valid.
+This is why a function that takes two arguments, like `plus`, can be called with both arguments written side by side.
 
-A `.` that is not directly after a lambda parameter is silently dropped by the tokenizer. So `example.com` is read as two names `example` and `com` applied to each other. Use `\` or `~` inside names where a dot is needed (see section 9).
+### 4.5 Parentheses: grouping
 
-For the fetch and regex primitives, a braille blank `⠀` (U+2800) stands for a space inside a name.
+Parentheses change how the parser groups tokens. They are needed in these cases:
 
-### Comments
+1. An application used as an argument. Without parentheses, the argument is split off the left:
 
-A `//` starts a comment that runs to the end of the line.
+```
+f g x            is   (f g) x     which passes x to the result of f g
+f (g x)          is   f applied to the result of g x
+```
+
+2. An abstraction used as an argument or inside an application:
+
+```
+f (λx. x)        is   f applied to the identity
+f λx. x          is   f applied to (λx. x)   ok, but the body is greedy
+(f λx. x) y      is   ((f (λx. x)) y)       parentheses limit the body
+```
+
+3. A lambda in the middle of a larger expression. The body would swallow everything after it, so write `(λx. x)` to end it.
+
+Parentheses are not needed around a plain name or a single number-like name: `f x` and `f (x)` mean the same thing.
+
+Every `(` needs a matching `)`. A missing one gives `Missing closing ')'`. An extra `)` gives `Unexpected ')'`. The empty pair `()` gives `Empty expression`.
+
+### 4.6 Summary of grouping
+
+| Written | Parsed as | Why |
+|---|---|---|
+| `f a b` | `((f a) b)` | Application is left associative. |
+| `f (a b)` | `f` applied to `(a b)` | Parentheses make the argument one unit. |
+| `λx. f x y` | `λx. ((f x) y)` | The body extends to the right. |
+| `(λx. f x) y` | `((λx. (f x)) y)` | Parentheses end the body before `y`. |
+| `λx. λy. x` | `λx. (λy. x)` | Nested abstractions are curried. |
+| `f λx. x y` | `f (λx. (x y))` | Application before `λ` is at the same level. |
+
+### 4.7 Names
+
+A name is any run of characters that contains no whitespace, parentheses, or `λ`, and does not contain a `.` that directly follows a lambda parameter. Examples of valid names: `pair`, `x1`, `hel~o`, `a\b`, `yes?`, `x`.
+
+A dot that is not directly after a lambda parameter is silently dropped by the tokenizer. So `example.com` becomes the two names `example` and `com`, applied to each other. Where a dot is needed in a name (for example in a URL for `fetch`), write `\` or `~` (section 11).
+
+In names used by the fetch and regex primitives, the braille blank `⠀` (U+2800) stands for a space.
+
+### 4.8 Comments
+
+A `//` starts a comment that runs to the end of the line. The comment is removed before the statement is checked.
+
+<a id="en-ast"></a>
+
+## 5. Abstract syntax tree
+
+After parsing, every term is one of three immutable dataclass nodes:
+
+| Node | Fields | Printed form |
+|---|---|---|
+| `Var(name)` | `name`: a string | `name` |
+| `Lambda(param, body)` | `param`: a string, `body`: a node | `(λparam. body)` |
+| `Apply(fn, arg)` | `fn`, `arg`: nodes | `(fn arg)` |
+
+For example `λx. x y` becomes `Lambda('x', Apply(Var('x'), Var('y')))`. The string form of that is `(λx. (x y))`.
+
+The AST is the form that is actually evaluated. Parentheses and whitespace only matter during parsing. Two inputs that produce the same tree behave identically: `f a b` and `((f a) b)` are the same node.
 
 <a id="en-statements"></a>
 
-## 5. Statements
+## 6. Statements
 
-The input is split into statements with these rules (`_split_statements`):
+The input is split into statements by `_split_statements`:
 
 - `;` separates statements when it is outside parentheses.
-- A newline outside parentheses ends a statement. A lambda or application can continue onto the next line only if an open `(` is still unclosed.
-- Each statement is one of the following.
+- A line break outside parentheses ends a statement. A statement that has an unclosed `(` continues on the next line.
+- `//` comments are removed first.
+
+Each statement is one of these forms:
 
 | Form | Meaning |
 |---|---|
-| `expr` | Evaluates `expr` and prints the formatted result. |
-| `name = expr` | Evaluates `expr` to normal form and binds it to `name` in the environment. Prints nothing. |
+| `expr` | Evaluates `expr` and prints the formatted result (section 8). |
+| `name = expr` | Evaluates `expr` to normal form and stores it under `name`. Prints nothing. |
 | `let name = expr` | Same as `name = expr`. The word `let` is removed. |
 | `env` | Prints every environment entry as `name:\tvalue`. |
-| `import module` | Loads a built-in module's definitions into the environment (see section 9). |
+| `import module` | Copies a built-in module's definitions into the environment (section 11). |
 
-Notes:
+Rules that matter:
 
-- A statement is an assignment if it contains `=` and does not start with `(`. So `(λx. x) = y` is not an assignment.
+- A statement is an assignment only if it contains `=` and does not start with `(`. So `(λx. x) = y` is not an assignment and gives a parse error.
 - The name before `=` cannot contain spaces, parentheses, dots, or `λ`.
-- Assignments are evaluated eagerly. `omega = (λx. x x)(λx. x x)` raises a step-limit error at the moment of the assignment.
+- Assignments are evaluated immediately. `omega = (λx. x x)(λx. x x)` hits the step limit at the moment of the assignment, not later.
 - Errors are reported as `Line N: <message>`, where `N` is the line where the statement starts.
 
-Example program:
+Example:
 
 ```
-// build a number and print it
-succ = incr        // alias
+// build a number and name it
+succ = incr        // alias for the successor
 let three = succ two
 three             // prints 3
 ```
 
-<a id="en-reduction"></a>
+<a id="en-evaluation"></a>
 
-## 6. Reduction rules
+## 7. Evaluation
 
-The evaluator is `evaluate(expr, env, max_steps=200000)`.
+`evaluate(expr, env, max_steps=200000)` runs in three phases.
 
-### Strategy: normal order
+### 7.1 Environment expansion
 
-Each step finds the leftmost outermost beta-redex. The rules in `reduce_once` are:
+Before any reduction, `_expand_env` walks the term and replaces each free name that exists in the environment with its stored value. A name bound by a lambda inside the expression shadows any environment entry with the same name.
 
-1. `Apply(Lambda(p, b), a)` becomes `b[p := a]` (beta reduction).
-2. If the function part can still reduce, reduce it. Otherwise reduce the argument.
-3. The body of a lambda is also reduced. So the result is a full normal form, not just weak head normal form.
-4. Special cases for primitives are described in section 9.
+The name `coin` is handled specially at this step (section 9).
 
-The loop stops when no step changes the term. If 200000 steps are not enough, it raises `Evaluation limit reached (possible infinite recursion)`.
+Expansion does not recurse into stored values. Values in the environment are already in normal form, so they are inserted as is.
 
-### Environment expansion
+### 7.2 Normal order reduction
 
-Before reduction, `_expand_env` replaces each free name that exists in the environment with its stored value. Names bound by a lambda inside the expression shadow environment names.
+Reduction works in steps. `reduce_once` finds the leftmost, outermost beta redex and reduces it.
 
-The special name `coin` is handled here. Each occurrence of `coin` expands to a random choice between `zero` and `one`. Two occurrences in one expression can give different values.
+1. Beta reduction: `Apply(Lambda(p, b), a)` becomes `b` with every free `p` replaced by `a`.
+2. If the function part of an application can still reduce, reduce it first. Otherwise reduce the argument.
+3. The body of a lambda is also reduced, so the final result is a full normal form, not only the head.
+4. Primitives (`__fetch`, `__rmatch`, `__ifmatch`) are executed when their arguments are ready (section 11).
 
-### Substitution and alpha-conversion
+Normal order is used so that a term with a normal form is reduced to it even if some arguments would be unused. The engine loops until no step changes the term. If 200000 steps are not enough, it raises `Evaluation limit reached (possible infinite recursion)`.
 
-`_substitute(expr, x, r)` is capture-avoiding:
+Each step scans the term, so large computations are slow.
 
-- Replacing `x` inside `λx. ...` does nothing, because `x` is shadowed.
-- If a binder `p` in the body is a free variable of the replacement `r`, the binder is renamed first. `_fresh_var(p, avoid)` tries `p`, then `p1`, `p2`, and so on, until the name is not in the set of names to avoid.
+### 7.3 Capture-avoiding substitution
 
-This is the only renaming. There is no separate alpha-equivalence check.
+`_substitute(expr, x, r)` replaces `x` with `r` and avoids capturing free variables:
+
+- Inside `λx. ...` the name `x` is shadowed, so nothing is replaced there.
+- If a binder `p` in the body is a free variable of `r`, the binder is renamed first. `_fresh_var` tries `p`, then `p1`, `p2`, and so on, until the name is not in the set to avoid.
+
+For example, substituting `y` into `λy. x` is safe, and the binder is renamed to `y1` before the `y` is inserted.
 
 <a id="en-output"></a>
 
-## 7. Output format
+## 8. Output formatting and value representation
 
-After evaluation, `format_value` tries to recognize common shapes and prints them compactly. Anything else is printed as the fully parenthesized term from `__str__`, for example `(λx. x)`.
+This section explains how results are displayed. This is intended and working behavior, not an error.
 
-| Shape | Printed as |
-|---|---|
-| `λnil_arg. λt. λf. t` (`nil`, `empty`, `λx. true`) | `nil` |
-| `λf. λx. f (f ... x)` with n applications of `f` (any n, including zero) | the number n |
-| `λt. λf. t` (`true`) | `true` |
-| `λf. λx. (f a) b` style pair shape `λf. ((f a) b)` | `(a, b)` where a and b are formatted recursively |
+The reduction engine always produces a normal form, which is a term made of lambdas and applications only. A Church numeral such as `one` is `λf. λx. (f x)`, and a boolean such as `true` is `λt. λf. t`. These are correct normal forms but are hard to read. After reduction, `format_value` recognizes the common shapes of these encodings and prints them as ordinary values. This decoding is applied to the final result only. Internal computation still uses the Church forms.
 
-Warning: `false` is `λt. λf. f`. This has the same shape as the numeral zero, so it prints as `0`, not `false`. `zero` prints as `0` too. This follows from the code in `format_value`; use `iszero` or `if` to tell them apart.
+The main cases:
+
+| You type | Normal form (internal) | Printed |
+|---|---|---|
+| `zero` | `λf. λx. x` | `0` |
+| `one` | `λf. λx. (f x)` | `1` |
+| `two` | `λf. λx. (f (f x))` | `2` |
+| `plus two three` | `λf. λx. (f (f (f (f (f x)))))` | `5` |
+| `true` | `λt. λf. t` | `true` |
+| `false` | `λt. λf. f` | `0` (see the note below) |
+| `nil` | `λx. λt. λf. t` | `nil` |
+| `pair one two` | `λf. ((f one) two)` | `(1, 2)` |
+| `first (pair one two)` | `one` | `1` |
+| `λx. x` | `(λx. x)` | `(λx. x)` (unrecognized, printed as the term) |
+
+The rules `format_value` applies, in order:
+
+1. `nil` check: a term of the form `λx. λt. λf. t` where the three parameters are distinct is printed as `nil`. The `nil` name in the environment is `λx. true`, which has this shape.
+2. Boolean `true`: a term `λt. λf. t` (the outer parameter is returned) is printed as `true`.
+3. Church numeral: a term `λf. λx. f (f (... x))` with `n` applications of `f` is printed as the number `n`. The count includes zero, so `λf. λx. x` prints `0`.
+4. Pair: a term `λf. ((f a) b)` is printed as `(a, b)`, where `a` and `b` are formatted by the same rules, recursively. So a pair of pairs can print as `((1, 2), 3)`.
+5. Anything else is printed as the fully parenthesized term from the AST, for example `(λx. (x y))`.
+
+The result of an assignment is not printed at all. The result of an expression statement is always formatted.
+
+### 8.1 Important note: false and zero print the same
+
+`false` is `λt. λf. f`. The numeral `zero` is `λf. λx. x`. These have the same structure, so the decoder prints both as `0`. The engine recognizes the shape of the term and does not know the meaning you intended. This is a consequence of the chosen encodings and of `format_value`, and it is the designed behavior. To tell them apart, use `iszero` or `if` on the value rather than reading the printed output. For example, `not true` prints `0`, which is the boolean `false`.
+
+### 8.2 Why this is normal
+
+A reduced value is printed in its most readable form. `one` printing as `1` is the same value as `λf. λx. (f x)`, printed in a form people can read. Unrecognized terms such as `(λx. x)` are printed as the term, because that is their normal form and the engine has no shorter name for them.
+
+<a id="en-coin"></a>
+
+## 9. The coin value
+
+`coin` is a special name that represents a random bit. It evaluates to either `zero` (printed `0`) or `one` (printed `1`).
+
+How it works, from `_expand_env`: when a free variable named `coin` appears in an expression and both `zero` and `one` exist in the environment, the engine calls `random.choice` on those two values. Each occurrence of `coin` is chosen separately.
+
+The environment entry for `coin` is set to `zero` in `build_default_env`. That entry is not used for expansion, because the special check runs first. It only means `coin` appears in `env` listings.
+
+Examples:
+
+```
+coin                 prints 0 or 1, chosen at random each time
+plus coin two        prints 2 or 3 (coin is 0 or 1, added to two)
+pair coin coin       prints (0, 0), (0, 1), (1, 0) or (1, 1)
+```
+
+With the `pair coin coin` example, the two occurrences are chosen independently, so all four pairs are possible.
+
+Saved values are fixed:
+
+```
+c = coin             c is chosen once, at the assignment
+plus c two           the same bit is used every time c is used
+```
+
+A stored value is not re-expanded, so `c` keeps the bit it received when it was assigned. The same holds for any environment entry. Inside a bot custom command, the body is re-evaluated on each call, so a `coin` in the body is random on each call.
+
+`coin` is not prompted for as an unbound name (section 12). It cannot be overwritten by an assignment in the same expression without going through the environment.
 
 <a id="en-church"></a>
 
-## 8. Church encodings and DEFAULT_ENV_SOURCE
+## 10. Church environment (DEFAULT_ENV_SOURCE)
 
-`build_default_env()` evaluates the entries of `DEFAULT_ENV_SOURCE` in order, so later entries can use earlier ones. It then sets `coin` to `zero`, though `coin` is normally intercepted at expansion time (section 6).
+`build_default_env()` evaluates the entries of `DEFAULT_ENV_SOURCE` in order, so later entries can refer to earlier ones. `coin` is set after the list is evaluated, as described in section 9.
 
-### Booleans
+### 10.1 Booleans
 
-| Name | Definition | Notes |
+| Name | Definition | Printed |
 |---|---|---|
-| `true` | `λt. λf. t` | prints `true` |
-| `false` | `λt. λf. f` | prints `0` (section 7) |
+| `true` | `λt. λf. t` | `true` |
+| `false` | `λt. λf. f` | `0` (section 8.1) |
 | `and` | `λa. λb. ((a b) a)` | |
 | `or` | `λa. λb. ((a a) b)` | |
 | `not` | `λb. ((b false) true)` | |
 | `if` | `λp. λa. λb. ((p a) b)` | |
 
-### Pairs and lists
+Examples: `and true false` prints `0`. `or false true` prints `true`. `if true one two` prints `1`.
+
+### 10.2 Pairs and lists
 
 | Name | Definition | Notes |
 |---|---|---|
@@ -208,11 +363,13 @@ Warning: `false` is `λt. λf. f`. This has the same shape as the numeral zero, 
 | `first`, `car` | `λp. (p true)` | identical |
 | `second`, `cdr` | `λp. (p false)` | identical |
 | `nil`, `empty` | `λx. true` | identical; prints `nil` |
-| `null`, `isempty` | `λp. (p (λx. λy. false))` | identical; `null nil` is `true` |
+| `null`, `isempty` | `λp. (p (λx. λy. false))` | identical; `null nil` prints `true` |
 | `tree` | `λd. λl. λr. ((pair d) ((pair l) r))` | |
 | `datum`, `left`, `right` | `first t`, `first (second t)`, `second (second t)` | |
 
-### Combinators
+The list encoding is built from pairs. `cons` builds a pair, `nil` marks the end, and `null` checks for it.
+
+### 10.3 Combinators
 
 | Name | Definition |
 |---|---|
@@ -223,314 +380,253 @@ Warning: `false` is `λt. λf. f`. This has the same shape as the numeral zero, 
 | `C` | `λx. λy. λz. ((x z) y)` |
 | `W` | `λx. λy. ((x y) y)` |
 
-### Church numerals
+### 10.4 Church numerals
 
-| Name | Definition |
-|---|---|
-| `zero` | `λf. λx. x` |
-| `one` ... `ten` | `λf. λx. f^n x` (n applications of `f`) |
-| `incr` | `λn. λf. λy. (f ((n f) y))` (successor) |
-| `plus` | `λm. λn. ((m incr) n)` |
-| `times` | `λm. λn. ((m (plus n)) zero)` |
-| `iszero` | `λn. ((n (λy. false)) true)` |
-| `pred` | `λn. λf. λx. (((n (λg. λh. (h (g f)))) (λu. x)) (λu. u))` |
-| `sub` | `λm. λn. ((n pred) m)`. This is truncated subtraction: `sub two five` is `0`. |
-| `numeq` | `λm. λn. ((and (iszero ((sub m) n))) (iszero ((sub n) m)))` |
+| Name | Definition | Printed |
+|---|---|---|
+| `zero` | `λf. λx. x` | `0` |
+| `one` to `ten` | `λf. λx. f^n x` | `1` to `10` |
+| `incr` | `λn. λf. λy. (f ((n f) y))` | successor |
+| `plus` | `λm. λn. ((m incr) n)` | addition |
+| `times` | `λm. λn. ((m (plus n)) zero)` | multiplication |
+| `iszero` | `λn. ((n (λy. false)) true)` | returns `true` for zero |
+| `pred` | `λn. λf. λx. (((n (λg. λh. (h (g f)))) (λu. x)) (λu. u))` | predecessor, `pred zero` is `zero` |
+| `sub` | `λm. λn. ((n pred) m)` | truncated subtraction: `sub two five` prints `0` |
+| `numeq` | `λm. λn. ((and (iszero ((sub m) n))) (iszero ((sub n) m)))` | equality test |
 
 There are no negative numbers, no division, and no real numbers.
 
-### Fibonacci
+### 10.5 Fibonacci
 
 | Name | Definition |
 |---|---|
 | `fibstep` | `λp. ((pair (second p)) ((plus (first p)) (second p)))` |
 | `fib` | `λn. (first ((n fibstep) ((pair zero) one)))` |
 
-`fib n` gives the n-th Fibonacci number with F(0) = 0 and F(1) = 1. It applies `fibstep` n times to the pair (0, 1).
+`fib n` returns the n-th Fibonacci number, with F(0) = 0 and F(1) = 1. It applies `fibstep` n times to the pair (0, 1).
 
-### Peano arithmetic and bijective binary
+### 10.6 Peano and bijective encodings
 
-The source files contain no Peano-style successor/zero types and no bijective base-2 encoding. Numbers are Church numerals only. The earlier README text on these topics was wrong and has been removed.
+The default environment contains no Peano-style types and no bijective base-2 encoding. Numbers are Church numerals only.
 
 <a id="en-primitives"></a>
 
-## 9. Built-in modules and primitives
+## 11. Built-in modules and primitives
 
-### Modules
+### 11.1 Modules
 
-`import name` copies the module's definitions into the environment:
+`import name` copies a module's definitions into the environment.
 
 | Module | Definitions | Wrapper |
 |---|---|---|
 | `fetch` | `fetch` | `λu. (__fetch u)` |
 | `fetcher` | `fetch` | same as `fetch` |
-| `re` | `rmatch`, `ifmatch` | see below |
+| `re` | `rmatch`, `ifmatch` | see 11.3 and 11.4 |
 
-An unknown module name raises `Unknown module '<name>'`.
+An unknown name gives `Unknown module '<name>'`.
 
-### `__fetch` (through `fetch`)
+### 11.2 fetch
 
-`__fetch` is reduced in this way: its argument is reduced first. Then `_exec_fetch` runs:
+`fetch` requests a web page. Its argument is reduced first, then `_exec_fetch` runs:
 
-1. The argument text is converted to a URL. `⠀` becomes a space. `\` becomes `.`. `~` becomes `=`. Spaces are trimmed.
+1. The text is turned into a URL. `⠀` becomes a space, `\` becomes `.`, and `~` becomes `=`. Spaces are trimmed.
 2. If there is no `http://` or `https://` prefix, `https://` is added.
 3. Query parameters after `?` are re-encoded.
-4. The page is requested with a `Mozilla/5.0` user agent and an 8 second timeout.
-5. `_to_plain_markdown` removes `script`, `style`, and `noscript` blocks, turns `<br>` and block tags into newlines, strips other tags, unescapes HTML, collapses spaces, and drops empty lines. The result is cut to 3000 characters.
-6. The result is a single name with spaces replaced by `⠀` and newlines kept as `⠀\n`.
+4. The request uses a `Mozilla/5.0` user agent and an 8 second timeout.
+5. `_to_plain_markdown` removes `script`, `style` and `noscript` blocks, turns `<br>` and block tags into newlines, strips other tags, unescapes HTML, collapses spaces, and drops empty lines. The result is cut to 3000 characters.
+6. The result is returned as one name, with spaces replaced by `⠀` and newlines kept as `⠀\n`.
 
 Any failure raises `fetch failed: <reason>`.
 
-Example: `import fetch` then `fetch example\com` requests `https://example.com` (the `\` becomes a dot).
+Example: after `import fetch`, `fetch example\com` requests `https://example.com`.
 
-### `__rmatch` (through `rmatch`)
+### 11.3 rmatch
 
-`rmatch s p` searches the string `s` for the regular expression `p` with Python `re.search`.
+`rmatch s p` searches string `s` for the regular expression `p` using Python `re.search`.
 
 - If there is a match, the result is the matched text.
 - If there is no match, the result is `nil`.
 
-Pattern encoding in `_decode_regex`:
+Pattern encoding (`_decode_regex`):
 
-- `~` becomes `.` (any character). Use `~` where you would write a dot.
-- `||` becomes a literal `|`, which is regex alternation.
-- A single `|` is not alternation. It is replaced by `(` and `)` alternately, so `a|b` becomes `a(b`, which is an invalid regex. Use `||` for alternation.
-- `(`, `)`, and `.` cannot be written in the pattern, because the tokenizer removes or splits on them. Groups and literal dots are not available.
-- `⠀` in the subject or the pattern becomes a space.
+- `~` becomes `.`, which matches any character.
+- `||` becomes `|`, which is regex alternation.
+- A single `|` is not alternation. It is replaced alternately with `(` and `)`, so `a|b` becomes `a(b`, which is invalid. Use `||`.
+- `(`, `)` and `.` cannot be written directly, because the tokenizer removes or splits on them. Groups and literal dots are not available.
+- `⠀` becomes a space in both the subject and the pattern.
 
-An invalid regex raises `Invalid regex '<pattern>': ...`.
+An invalid pattern raises `Invalid regex '<pattern>': ...`.
 
-### `__ifmatch` (through `ifmatch`)
+### 11.4 ifmatch
 
 `ifmatch s p a b` returns `a` if the pattern matches `s`, and `b` otherwise. It uses the same pattern encoding as `rmatch`.
 
-### Limits of these primitives
+### 11.5 Safety
 
-The primitives run on the host machine. `fetch` can request any URL the host can reach, so it should not be exposed to untrusted users without restriction.
+Primitives run on the host machine. `fetch` can request any URL the host can reach. It has no allow list and no authentication, so do not expose it to untrusted users without restriction.
 
 <a id="en-input"></a>
 
-## 10. Interactive input
+## 12. Interactive input
 
-When `run_source` receives an `on_input` callback, unbound names in a statement can be supplied at runtime. A name is prompted only if it is:
+When the bot evaluates a statement, unbound names can be supplied during the conversation. A name is asked for only if all of these hold:
 
-- a single ASCII letter (for example `a`), or
-- a name ending in `?` (for example `x?`), and
-- not bound in the environment or by a lambda in the same expression, and
-- not `coin` and not one of the primitive names.
+- it is a single ASCII letter (for example `a`), or a name ending in `?` (for example `x?`);
+- it is not bound in the environment, and not bound by a lambda in the same expression;
+- it is not `coin`, and not a primitive name.
 
-Longer unbound names such as `foo` are not prompted. They stay free and print as themselves.
+Longer unbound names such as `foo` are not asked for. They stay free and are printed as themselves.
 
-The prompt is `name = ?` in the bot and `name = ` in the REPL and file runner. The value is parsed and evaluated, then stored in the environment.
-
-<a id="en-repl"></a>
-
-## 11. REPL and command line
-
-`run.py` supports these forms:
-
-| Command | Effect |
-|---|---|
-| `python run.py --repl` | Starts the REPL. The prompt is `λ> `. |
-| `python run.py <file>` | Runs a file. |
-| `python run.py` | Runs `lambda.lc` in the current directory. |
-
-File mode:
-
-- The file is read as UTF-8. If it contains `\lambda`, `Λ`, or `𝜆`, the file is rewritten in place with `λ` before running.
-- Each result line is printed.
-- On a language error the program should print to stderr and exit with status 1. See section 13 for a bug that prevents this.
-
-REPL:
-
-- The banner is `Lambster Calculus REPL (type \lambda for λ | env, :quit)`.
-- Typing `\lambda` shows `λ` immediately. Ctrl-C clears the line. Ctrl-D exits.
-- `:quit` and `:exit` leave the REPL. `env` and `:env` print the environment.
-- The environment is shared across lines, so assignments and imports persist for the session.
-- When stdin is not a terminal, the line is read with `readline` and no autocorrect is applied.
+The bot replies `<name> = ?`. The next message from the same chat is parsed and evaluated as the value, then stored in the environment for that evaluation.
 
 <a id="en-bot"></a>
 
-## 12. Bot commands in start.py
+## 13. VK bot commands in start.py
 
-The VK bot uses the same `module.py`. Its rules are:
+The VK bot uses the same engine. Its rules are:
 
-- Only human users (positive user id) can use the bot. Bots are rejected.
-- A message is treated as lambda code if its first statement parses and it starts with `env`, `coin`, `import `, or contains `(`, `)`, `λ`, `=`, or `;`.
-- Messages that start with `/` are commands, not lambda code. Plain-text prompts do not start with `/`.
-- Results are joined with new lines. If the input was normalized and had no `;`, the reply shows the normalized form, a `→`, and the result.
+- Only human users (positive user id) can use the bot. Bots are ignored.
+- A message is treated as lambda code if its first statement parses, and it starts with `env`, `coin`, `import `, or contains `(`, `)`, `λ`, `=`, or `;`.
+- A message that starts with `/` is a bot command, not lambda code.
+- Results are joined with new lines. If the input was normalized and has no `;`, the reply shows the normalized form, an arrow `→`, and the result.
 - Errors are returned as `Error: <message>`.
-- When the evaluator asks for a variable, the bot replies `<var> = ?`. The next message from the same chat supplies the value. A pending request is cleared after success or error.
+- When the engine asks for an unbound name, the bot replies `<name> = ?` (section 12). A pending request is cleared after success or error.
 
-### /newenv
+### 13.1 /newenv
 
-The bot prompt for lifetime is written in English in the code:
-
-```
-⏳ How many hours should <name> live? (1–24)
-```
-
-Reply with a whole number from 1 to 24. The confirmation is `✅ Saved <name> for <N>h (in this subcommunity)` or `(in your DM)`.
+Creates a custom command that lasts for a set number of hours.
 
 Syntax:
 
 ```
 /newenv <name> = <statement1>; <statement2>; ...
-/newenv <name> <statement>
 /newenv <name> nil
 ```
 
-- The name may start with `/`. The trigger is the name as typed, lowercased. So if you save `/double`, you call it as `/double`. If you save `double`, you call it as `double`.
-- The name must be ASCII letters or digits after the optional `/`. Otherwise you get `Error: Command name must be letters/digits (with optional leading '/').`
-- `nil` as the body deletes the command. The reply is `🗑️ Deleted <name>.`
-- Each statement is parsed when you save it. `import <module>` is accepted only for names in `BUILTIN_MODULES`.
-- Entries live in memory only. Each one expires after the chosen number of hours. They are per chat for group chats and per DM for private chats.
+Steps:
 
-Calling a command: `<trigger> <argument>` applies the stored body to the argument. The argument is appended to the last statement. If the last statement is `name = expr`, the argument is applied to `expr` and the name is printed.
+1. Send `/newenv double = λn. plus n n`.
+2. The bot asks: `⏳ How many hours should double live? (1–24)`.
+3. Reply with a whole number from 1 to 24. The confirmation is `✅ Saved double for <N>h (in this subcommunity)` or `(in your DM)`.
+
+Rules:
+
+- The name may start with `/`. The stored name is the typed name in lowercase. Saving `/double` means you call it as `/double`. Saving `double` means you call it as `double`.
+- The name must be ASCII letters or digits, after an optional `/`. Otherwise the reply is `Error: Command name must be letters/digits (with optional leading '/').`
+- Each statement is parsed when saved. A parse error returns `Error in expression: <message>`. `import <module>` is accepted only for names in `BUILTIN_MODULES`.
+- Hours must be a whole number from 1 to 24. Other input returns `Please enter a whole number of hours from 1 to 24.`, and out-of-range numbers return `Hours must be between 1 and 24.`
+- `/newenv <name> nil` deletes the command immediately and replies `🗑️ Deleted <name>.`
+- Storage is in memory only. Each entry expires after its hours. It is stored per chat for group chats, and per DM for private chats.
+
+Calling a command: `<name> <argument>` applies the stored body to the argument. The argument is appended to the last statement. If that statement is `name = expr`, the argument is applied to `expr`.
 
 <a id="en-limits"></a>
 
-## 13. Limitations and known issues
+## 14. Limitations and known issues
 
 ### Language
 
-- No division, no negative numbers, no real numbers, no strings beyond names.
+- No division, negative numbers, real numbers, or string values beyond names.
 - Numerals are Church numerals only. `sub` truncates at zero.
-- `false` and `zero` both print as `0`.
-- Dots outside a lambda parameter are dropped, so `a.b` is `a b`.
-- A plain backslash is not a lambda. Only `\lambda`, `λ`, `Λ`, and `𝜆` are.
-- Normal order reduces under binders and also reduces unused arguments. Some terms that have a normal form can be slow, and non-terminating terms hit the 200000 step limit.
-- Each reduction step scans the whole term, so large computations are slow.
+- `false` and `zero` both print as `0` (section 8.1).
+- Dots outside a lambda parameter are dropped, so `a.b` is read as `a b`.
+- A plain backslash is not a lambda. Only `\lambda`, `λ`, `Λ` and `𝜆` are.
+- `λxy.` is one parameter named `xy`. Multi-parameter shorthand is not supported.
+- A dot must come directly after the parameter (`λx.`), not after a space.
+- Normal order reduces under binders and reduces unused arguments too. Terms that have a normal form may still be slow, and non-terminating terms stop at 200000 steps.
+- Each step scans the whole term, so large computations are slow.
 - Assignments are evaluated immediately.
-- Multi-character unbound names are not prompted (section 10).
-- Expressions that exceed Python's recursion limit (set to 20000 in `module.py`) raise `RecursionError`, which is not a `LambdaCalculusError`.
+- Multi-character unbound names are not prompted (section 12).
+- Expressions deeper than the recursion limit (set to 20000 in `module.py`) raise `RecursionError`, which is not a `LambdaCalculusError`.
 
 ### Regex and fetch
 
-- Single `|` does not mean alternation (section 9). Use `||`.
-- No groups and no literal dot in patterns.
-- `fetch` has no allow list and no authentication, and output is capped at 3000 characters.
-
-### Known bug in run.py
-
-`run.py` catches `module.LambsterError`, but `module.py` defines `LambdaCalculusError`. The `except` clause is evaluated when an error occurs, so an `AttributeError` is raised instead of the intended message. The fix is to change `LambsterError` to `LambdaCalculusError` in both `except` clauses in `run.py`.
+- A single `|` is not alternation (section 11.3). Use `||`.
+- Patterns cannot contain groups or a literal dot.
+- `fetch` has no allow list and no authentication. Output is capped at 3000 characters.
 
 ### Bot
 
 - All state is in memory. A restart clears custom commands, pending assignments, and pending inputs.
-- The bot's `_looks_like_lambda` heuristic decides whether a message is code. Ordinary sentences that contain `(` or `=` may be treated as code.
+- The bot's `_looks_like_lambda` check decides whether a message is code. Ordinary sentences that contain `(` or `=` may be treated as code.
 
 <a id="en-examples"></a>
 
-## 14. Examples
+## 15. Examples
 
-The outputs below are derived by reading `module.py`. They were not executed in this review. Run them to confirm.
+The outputs below were derived by reading `module.py`. They have not been executed in this review. Verify them in the bot before relying on them.
 
-Arithmetic in the REPL:
+Arithmetic:
 
 ```
-λ> plus two three
-5
-λ> times two three
-6
-λ> pred five
-4
-λ> sub two five
-0
-λ> fib ten
-55
+plus two three        prints 5
+times two three       prints 6
+pred five             prints 4
+sub two five          prints 0
+fib ten               prints 55
 ```
 
 Booleans:
 
 ```
-λ> iszero zero
-true
-λ> not true
-0
-λ> numeq two two
-true
+iszero zero           prints true
+not true              prints 0       (the boolean false)
+numeq two two         prints true
 ```
-
-Note that `not true` prints `0`, which is `false` (section 7).
 
 Pairs:
 
 ```
-λ> first (pair one two)
-1
-λ> pair one two
-(1, 2)
+first (pair one two)  prints 1
+pair one two          prints (1, 2)
 ```
 
-An assignment and a free name that is prompted:
+An assignment:
 
 ```
-λ> double = λn. plus n n
-λ> double three
-6
-λ> (plus a) two
-a = ?
-three
-5
+double = λn. plus n n
+double three          prints 6
 ```
 
-Regex with the `re` module:
+Free name prompt (the bot asks `a = ?`):
 
 ```
-λ> import re
-λ> rmatch hello hel~o
-hello
-λ> rmatch hello xyz
-nil
-λ> ifmatch hello h~llo yes no
-yes
+plus a two            bot asks: a = ?
+three                 reply, then prints 5
 ```
 
-Regex alternation uses `||`:
+Coin:
 
 ```
-λ> ifmatch cat dog||cat found missing
-found
+coin                  prints 0 or 1, at random
+plus coin two         prints 2 or 3, at random
 ```
 
-A custom command in the bot (in your DM, lifetime 2 hours):
+Regex:
+
+```
+rmatch hello hel~o    prints hello
+rmatch hello xyz      prints nil
+ifmatch hello h~llo yes no    prints yes
+ifmatch cat dog||cat found missing    prints found
+```
+
+Bot custom command, in a DM for 2 hours:
 
 ```
 /newenv double = λn. plus n n
 ```
 
-Reply `2` when asked for hours. Then:
-
-```
-double two
-4
-```
-
-Delete it:
-
-```
-/newenv double nil
-```
+Reply `2` when asked for hours. Then send `double two`, which prints 4. Delete it with `/newenv double nil`.
 
 <a id="en-setup"></a>
 
-## 15. Setup
+## 16. Setup
 
-For the VK bot:
-
-1. Put `module.py` and `run.py` in `~/Desktop/Lambda Calculus`, or add that folder to `sys.path`.
+1. Put `module.py` in `~/Desktop/Lambda Calculus`, or add that folder to `sys.path`.
 2. Install `vkbottle` and `python-dotenv`.
-3. Create a `.env` file in `MyTool/` containing `myToken=...` (the code reads `myToken` through `start.py`; `main.py` imports `config.myToken`, which is not committed). Do not commit real tokens. The `MyTool/.env` file in this repository should be treated as sensitive: rotate the token and remove the file from version control if it holds a live token.
+3. Create `MyTool/.env` with `myToken=...`. `start.py` reads the token, and `main.py` imports `config.myToken`, which is not committed. Do not commit real tokens. If `MyTool/.env` in this repository holds a live token, rotate the token and remove the file from version control.
 4. From `MyTool/`, run `python main.py`.
-
-For the REPL or files:
-
-```
-cd "~/Desktop/Lambda Calculus"
-python run.py --repl
-python run.py program.lc
-```
 
 [Back to top](#top)
 
@@ -548,189 +644,344 @@ python run.py program.lc
 
 1. [Обзор](#ru-overview)
 2. [Структура репозитория](#ru-layout)
-3. [Файлы интерпретатора](#ru-files)
+3. [Модуль интерпретатора](#ru-module)
 4. [Синтаксис](#ru-syntax)
-5. [Инструкции](#ru-statements)
-6. [Правила редукции](#ru-reduction)
-7. [Формат вывода](#ru-output)
-8. [Кодировки Чёрча и DEFAULT_ENV_SOURCE](#ru-church)
-9. [Встроенные модули и примитивы](#ru-primitives)
-10. [Интерактивный ввод](#ru-input)
-11. [REPL и командная строка](#ru-repl)
-12. [Команды бота в start.py](#ru-bot)
-13. [Ограничения и известные проблемы](#ru-limits)
-14. [Примеры](#ru-examples)
-15. [Настройка](#ru-setup)
+5. [Абстрактное синтаксическое дерево](#ru-ast)
+6. [Инструкции](#ru-statements)
+7. [Вычисление](#ru-evaluation)
+8. [Форматирование вывода и представление значений](#ru-output)
+9. [Значение coin](#ru-coin)
+10. [Церковное окружение (DEFAULT_ENV_SOURCE)](#ru-church)
+11. [Встроенные модули и примитивы](#ru-primitives)
+12. [Интерактивный ввод](#ru-input)
+13. [Команды бота ВКонтакте в start.py](#ru-bot)
+14. [Ограничения и известные проблемы](#ru-limits)
+15. [Примеры](#ru-examples)
+16. [Настройка](#ru-setup)
 
 <a id="ru-overview"></a>
 
 ## 1. Обзор
 
-Vklambda (в REPL называется Lambster Calculus) это интерпретатор чистого лямбда-исчисления на Python. Состоит из двух частей:
+Vklambda это движок чистого нетипизированного лямбда-исчисления на Python. Он разбирает лямбда-терм, редуцирует его по нормальному порядку и выводит результат в читаемом виде. В движке нет понятия типов, и каждое значение является функцией.
 
-- `module.py`: парсер, подстановка, нормальный порядок редукции, примитивы и окружение по умолчанию.
-- `run.py`: запуск файлов и интерактивный REPL.
-
-Бот сообщества ВКонтакте в `MyTool/handlers/start.py` импортирует `module.py` и предоставляет тот же язык в чате, а также пользовательские команды (`/newenv`).
+Движок используется ботом сообщества ВКонтакте (на библиотеке vkbottle). Пользователи пишут в чат выражения или инструкции лямбда-исчисления, а бот отвечает результатом. Бот добавляет пользовательские команды для каждого чата (`/newenv`).
 
 <a id="ru-layout"></a>
 
 ## 2. Структура репозитория
 
-- `MyTool/main.py`: точка входа бота. Импортирует `config` (не закоммичен), регистрирует обработчики из `handlers/start.py`, `handlers/echo.py`, `handlers/states.py`, `handlers/states2.py`, `keyboards/project.py` и запускает опрос.
+- `MyTool/main.py`: точка входа бота. Импортирует `config` (не закоммичен), регистрирует обработчики из `handlers/start.py`, `handlers/echo.py`, `handlers/states.py`, `handlers/states2.py` и `keyboards/project.py`, затем запускает опрос.
 - `MyTool/handlers/start.py`: вся логика лямбда-кода в чате. Добавляет `~/Desktop/Lambda Calculus` в `sys.path` и импортирует `module`.
-- `MyTool/apex.py`: отдельный небольшой бот vkbottle (приветствие, кубик, пароль, подсчёт слов).
+- `MyTool/apex.py`: отдельный небольшой бот vkbottle (приветствие, кубик, пароль, подсчёт слов). Движок он не использует.
 - `MyTool/bot_text.py`: статические строки ответов.
 - `MyTool/keyboards/`, `MyTool/handlers/states*.py`, `MyTool/utils/logger.py`: вспомогательные модули бота.
 - `bot.xcodeproj/`: папка проекта Xcode.
 
-Файлы интерпретатора `module.py` и `run.py` в этом репозитории не хранятся. Их нужно положить в папку `Lambda Calculus` на машине.
+Файл движка `module.py` в этом репозитории не хранится. Его нужно положить в папку `Lambda Calculus` на машине.
 
-<a id="ru-files"></a>
+<a id="ru-module"></a>
 
-## 3. Файлы интерпретатора
+## 3. Модуль интерпретатора
 
-| Файл | Назначение |
+Вся логика движка находится в `module.py`. Бот использует публичные имена: `parse`, `evaluate`, `run_source`, `normalize_lambda`, `build_default_env`, `format_value`, `BUILTIN_MODULES`, `LambdaCalculusError`.
+
+Основные внутренние части:
+
+| Часть | Назначение |
 |---|---|
-| `module.py` | Типы `Var`, `Lambda`, `Apply`; `parse`; `evaluate`; `_substitute`; `_expand_env`; `_fresh_var`; `format_value`; `DEFAULT_ENV_SOURCE`; `BUILTIN_MODULES`; примитивы `__fetch`, `__rmatch`, `__ifmatch`; `run_source`; `LambdaCalculusError`. |
-| `run.py` | `run_file` (запуск файла, по умолчанию `lambda.lc`), `run_repl` (интерактивный режим), `read_line_with_autocorrect` (заменяет набранный `\lambda` на `λ` во время ввода). |
+| `tokenize` | Разбивает текст на токены: `λ`, `(`, `)`, `.` и имена. |
+| `parse` / `parse_expr` | Строит AST из токенов. |
+| `Var`, `Lambda`, `Apply` | Три типа узлов AST (раздел 5). |
+| `_expand_env` | Заменяет свободные имена значениями окружения и обрабатывает `coin` (разделы 7 и 9). |
+| `evaluate` / `reduce_once` | Редукция по нормальному порядку, по одному шагу. |
+| `_substitute`, `_fresh_var`, `_free_vars` | Подстановка без захвата переменных. |
+| `format_value` | Превращает редуцированный терм в читаемое значение (раздел 8). |
+| `DEFAULT_ENV_SOURCE`, `build_default_env` | Библиотека кодировок Чёрча (раздел 10). |
+| `BUILTIN_MODULES`, `_exec_fetch`, `_exec_rmatch`, `_exec_ifmatch` | Необязательные модули и примитивы (раздел 11). |
+| `run_source` | Делит ввод на инструкции и выполняет их (раздел 6). |
 
 <a id="ru-syntax"></a>
 
 ## 4. Синтаксис
 
-### Абстракция
+В этом разделе объясняется, как текст превращается в терм. Правила соответствуют `tokenize` и `parse_expr`.
 
-Абстракция записывается как `λпараметр. тело`. Символ лямбды можно также записать как `\lambda`, `Λ` или `𝜆`. `normalize_lambda` заменяет все варианты на `λ` до разбора.
+### 4.1 Что такое абстракция
 
-Обычная обратная косая черта лямбдой не является. `\x. x` не является функцией, потому что заменяется только точный текст `\lambda`. Используйте `λx. x` или `\lambda x. x`.
+Абстракция (её также называют лямбдой или функцией) записывается как `λx. тело`. Это означает: «функция, которая принимает один аргумент, называет его `x` и возвращает `тело`, где каждое вхождение `x` заменяется аргументом при применении».
 
-После `λ` параметр это следующий токен, который может быть именем из нескольких символов. Точка должна идти сразу за параметром (пробелы допустимы). Тело тянется вправо как можно дальше, до непарной `)` или конца инструкции.
+- `x` это параметр. Это имя, которое обозначает аргумент.
+- `тело` это выражение, которое может использовать `x`.
+- `λ` вводит параметр. Точка `.` отделяет параметр от тела.
+
+Например, `λx. x` это тождественная функция. Применённая к `y`, она даёт `y`. `λx. λy. x` это функция, которая принимает `x` и возвращает другую функцию. Внутренняя функция игнорирует свой аргумент и всегда возвращает первый `x`.
+
+Символ лямбды можно набрать как `λ`, `\lambda`, `Λ` или `𝜆`. `normalize_lambda` заменяет все эти варианты на `λ` до разбора. Обычная обратная косая черта лямбдой не является: `\x. x` читается как имя `\x`, затем точка, которая отбрасывается, затем `x`. Используйте `λx. x` или `\lambda x. x`.
+
+### 4.2 Параметр
+
+Параметр это один токен, который стоит сразу после `λ`. Токены разделяются пробелами, скобками, а также символами `λ` и `.`.
+
+- В `λx. x` параметр `x`.
+- `λxy. x` имеет один параметр с именем `xy`. Это не два параметра. Сокращённая запись `λx y. x` не поддерживается и даёт ошибку `Expected '.' after λx`.
+- Вместо неё пишите вложенные абстракции: `λx. λy. x`.
+- Между `λ` и параметром может стоять пробел: `λ x. x` работает.
+- Точка должна стоять сразу после параметра. `λx. x` работает. `λx .x` не работает: пробел делает точку отбрасываемым символом, и парсер не видит точку после `x`.
+
+### 4.3 Тело: до какого места оно тянется
+
+Тело абстракции тянется вправо как можно дальше. Оно заканчивается только на непарной `)` или в конце инструкции.
 
 ```
-λx. x y        это   λx.(x y)
-(λx. x) y      это   применение тождественной функции к y
+λx. x y          это   λx. (x y)            тело это применение x к y
+λx. f x λy. y   это   λx. (f x (λy. y))   тело включает всё, что справа
+(λx. x) y        это   ((λx. x) y)           скобки раньше заканчивают тело
 ```
 
-### Применение
+Поскольку тело «жадное», `λx. f x` это не `(λx. f) x`. Если нужно, чтобы лямбда закончилась до следующего аргумента, оберните её в скобки.
 
-Применение записывается через пробел и левоассоциативно: `f a b c` означает `((f a) b) c`.
+### 4.4 Применение: что означает пробел
 
-### Скобки
+Применение записывается размещением двух выражений рядом, через пробел. `f a` означает «применить `f` к `a`».
 
-`(` и `)` группируют выражения. Скобки должны быть сбалансированы. Отсутствующая `)` даёт `Missing closing ')'`, лишняя даёт `Unexpected ')'`.
+Применение левоассоциативно. `f a b c` означает `((f a) b) c`. Сначала применяется первый аргумент, затем следующий.
 
-### Имена
+```
+f a b c          это   (((f a) b) c)
+plus two three   это   ((plus two) three)
+```
 
-Имя это любая последовательность символов без пробелов, `(`, `)`, `λ` и без точки сразу после параметра лямбды. Имена `pair`, `x1`, `hel~o`, `a\b`, `yes?` допустимы.
+Поэтому функция с двумя аргументами, например `plus`, вызывается с обоими аргументами, записанными рядом.
 
-Точка, которая не стоит сразу после параметра лямбды, молча удаляется токенизатором. Поэтому `example.com` читается как два имени `example` и `com`, применённые друг к другу. Вместо точки используйте `\` или `~` внутри имён там, где нужна точка (см. раздел 9).
+### 4.5 Скобки: группировка
 
-Для примитивов fetch и регулярных выражений пробел внутри имени записывается как символ пустого знака Брайля `⠀` (U+2800).
+Скобки меняют способ, которым парсер группирует токены. Они нужны в таких случаях:
 
-### Комментарии
+1. Применение, которое используется как аргумент. Без скобок аргумент отделяется слева:
 
-`//` начинает комментарий до конца строки.
+```
+f g x            это   (f g) x     то есть результат f g получает x
+f (g x)          это   f, применённая к результату g x
+```
+
+2. Абстракция, которая используется как аргумент или внутри применения:
+
+```
+f (λx. x)        это   f, применённая к тождественной функции
+f λx. x          это   f, применённая к (λx. x)   допустимо, но тело жадное
+(f λx. x) y      это   ((f (λx. x)) y)           скобки ограничивают тело
+```
+
+3. Лямбда в середине большего выражения. Тело поглотило бы всё, что идёт дальше, поэтому запишите `(λx. x)`, чтобы её закончить.
+
+Скобки вокруг простого имени не нужны: `f x` и `f (x)` означают одно и то же.
+
+Каждая `(` нужна с парной `)`. Отсутствующая даёт `Missing closing ')'`. Лишняя `)` даёт `Unexpected ')'`. Пара скобок `()` без содержимого даёт `Empty expression`.
+
+### 4.6 Сводка по группировке
+
+| Записано | Разобрано как | Почему |
+|---|---|---|
+| `f a b` | `((f a) b)` | Применение левоассоциативно. |
+| `f (a b)` | `f`, применённая к `(a b)` | Скобки делают аргумент единым целым. |
+| `λx. f x y` | `λx. ((f x) y)` | Тело тянется вправо. |
+| `(λx. f x) y` | `((λx. (f x)) y)` | Скобки заканчивают тело до `y`. |
+| `λx. λy. x` | `λx. (λy. x)` | Вложенные абстракции каррированы. |
+| `f λx. x y` | `f (λx. (x y))` | Применение до `λ` стоит на том же уровне. |
+
+### 4.7 Имена
+
+Имя это любая последовательность символов, которая не содержит пробелов, скобок и `λ` и не содержит точку, стоящую сразу после параметра лямбды. Примеры допустимых имён: `pair`, `x1`, `hel~o`, `a\b`, `yes?`, `x`.
+
+Точка, которая не стоит сразу после параметра лямбды, молча отбрасывается токенизатором. Поэтому `example.com` становится двумя именами `example` и `com`, применёнными друг к другу. Там, где в имени нужна точка (например, в URL для `fetch`), пишите `\` или `~` (раздел 11).
+
+В именах, которые используют примитивы fetch и регулярных выражений, пустой знак Брайля `⠀` (U+2800) обозначает пробел.
+
+### 4.8 Комментарии
+
+`//` начинает комментарий до конца строки. Комментарий удаляется до проверки инструкции.
+
+<a id="ru-ast"></a>
+
+## 5. Абстрактное синтаксическое дерево
+
+После разбора каждый терм является одним из трёх неизменяемых узлов dataclass:
+
+| Узел | Поля | Строковый вид |
+|---|---|---|
+| `Var(name)` | `name`: строка | `name` |
+| `Lambda(param, body)` | `param`: строка, `body`: узел | `(λparam. body)` |
+| `Apply(fn, arg)` | `fn`, `arg`: узлы | `(fn arg)` |
+
+Например, `λx. x y` становится `Lambda('x', Apply(Var('x'), Var('y')))`. Строковый вид этого дерева: `(λx. (x y))`.
+
+AST это форма, которая реально вычисляется. Скобки и пробелы важны только при разборе. Два ввода, которые дают одно дерево, ведут себя одинаково: `f a b` и `((f a) b)` это один и тот же узел.
 
 <a id="ru-statements"></a>
 
-## 5. Инструкции
+## 6. Инструкции
 
-Ввод делится на инструкции по правилам `_split_statements`:
+Ввод делится на инструкции функцией `_split_statements`:
 
 - `;` разделяет инструкции, если находится вне скобок.
-- Перевод строки вне скобок завершает инструкцию. Выражение может продолжиться на следующей строке, только если открытая `(` ещё не закрыта.
-- Каждая инструкция имеет один из видов ниже.
+- Перевод строки вне скобок завершает инструкцию. Инструкция с незакрытой `(` продолжается на следующей строке.
+- Комментарии `//` удаляются первыми.
+
+Каждая инструкция имеет один из видов:
 
 | Вид | Значение |
 |---|---|
-| `выражение` | Вычисляет выражение и печатает результат. |
-| `имя = выражение` | Вычисляет выражение до нормальной формы и связывает с `имя` в окружении. Ничего не печатает. |
+| `выражение` | Вычисляет выражение и печатает отформатированный результат (раздел 8). |
+| `имя = выражение` | Вычисляет выражение до нормальной формы и сохраняет под `имя`. Ничего не печатает. |
 | `let имя = выражение` | То же, что `имя = выражение`. Слово `let` убирается. |
 | `env` | Печатает все записи окружения в виде `имя:\tзначение`. |
-| `import модуль` | Загружает определения встроенного модуля в окружение (см. раздел 9). |
+| `import модуль` | Копирует определения встроенного модуля в окружение (раздел 11). |
 
-Примечания:
+Правила, которые важны:
 
-- Инструкция считается присваиванием, если содержит `=` и не начинается с `(`. Поэтому `(λx. x) = y` не является присваиванием.
+- Инструкция является присваиванием, только если содержит `=` и не начинается с `(`. Поэтому `(λx. x) = y` не присваивание и даёт ошибку разбора.
 - Имя перед `=` не может содержать пробелы, скобки, точки и `λ`.
-- Присваивания вычисляются сразу. `omega = (λx. x x)(λx. x x)` вызывает ошибку лимита шагов в момент присваивания.
+- Присваивания вычисляются сразу. `omega = (λx. x x)(λx. x x)` достигает лимита шагов в момент присваивания, а не позже.
 - Ошибки выводятся как `Line N: <сообщение>`, где `N` это строка начала инструкции.
 
-Пример программы:
+Пример:
 
 ```
-// строим число и печатаем его
-succ = incr        // синоним
+// строим число и даём ему имя
+succ = incr        // синоним для следующего числа
 let three = succ two
 three             // печатает 3
 ```
 
-<a id="ru-reduction"></a>
+<a id="ru-evaluation"></a>
 
-## 6. Правила редукции
+## 7. Вычисление
 
-Вычислитель это `evaluate(expr, env, max_steps=200000)`.
+`evaluate(expr, env, max_steps=200000)` работает в три фазы.
 
-### Стратегия: нормальный порядок
+### 7.1 Расширение окружения
 
-На каждом шаге находится самый левый внешний бета-редекс. Правила `reduce_once`:
+До любой редукции `_expand_env` обходит терм и заменяет каждое свободное имя, которое есть в окружении, на сохранённое значение. Имя, связанное лямбдой внутри выражения, перекрывает запись окружения с тем же именем.
 
-1. `Apply(Lambda(p, b), a)` превращается в `b[p := a]` (бета-редукция).
-2. Если функциональная часть ещё может редуцироваться, редуцируется она. Иначе редуцируется аргумент.
-3. Тело лямбды тоже редуцируется. Поэтому результат это полная нормальная форма, а не только слабая головная.
-4. Особые случаи примитивов описаны в разделе 9.
+Имя `coin` обрабатывается здесь особо (раздел 9).
 
-Цикл останавливается, когда ни один шаг не меняет терм. Если 200000 шагов недостаточно, возникает `Evaluation limit reached (possible infinite recursion)`.
+Расширение не заходит внутрь сохранённых значений. Значения окружения уже в нормальной форме и подставляются как есть.
 
-### Расширение окружения
+### 7.2 Редукция по нормальному порядку
 
-Перед редукцией `_expand_env` заменяет каждое свободное имя, которое есть в окружении, на сохранённое значение. Имена, связанные лямбдой внутри выражения, перекрывают имена окружения.
+Редукция идёт шагами. `reduce_once` находит самый левый внешний бета-редекс и редуцирует его.
 
-Особое имя `coin` обрабатывается здесь. Каждое вхождение `coin` раскрывается в случайный выбор между `zero` и `one`. Два вхождения в одном выражении могут дать разные значения.
+1. Бета-редукция: `Apply(Lambda(p, b), a)` становится `b`, где каждое свободное `p` заменено на `a`.
+2. Если функциональная часть применения ещё может редуцироваться, сначала редуцируется она. Иначе редуцируется аргумент.
+3. Тело лямбды тоже редуцируется, поэтому итог это полная нормальная форма, а не только головная часть.
+4. Примитивы (`__fetch`, `__rmatch`, `__ifmatch`) выполняются, когда их аргументы готовы (раздел 11).
 
-### Подстановка и α-переименование
+Нормальный порядок нужен, чтобы терм с нормальной формой приводился к ней, даже если некоторые аргументы не используются. Движок продолжает, пока ни один шаг не меняет терм. Если 200000 шагов не хватает, возникает `Evaluation limit reached (possible infinite recursion)`.
 
-`_substitute(expr, x, r)` не допускает захвата переменных:
+Каждый шаг просматривает терм, поэтому большие вычисления медленные.
 
-- Подстановка вместо `x` внутри `λx. ...` ничего не меняет, потому что `x` перекрыт.
-- Если связанная переменная `p` в теле является свободной в подставляемом `r`, сначала переименовывается связанная переменная. `_fresh_var(p, avoid)` пробует `p`, затем `p1`, `p2` и так далее, пока имя не окажется вне набора запрещённых имён.
+### 7.3 Подстановка без захвата
 
-Это единственное переименование. Отдельной проверки α-эквивалентности нет.
+`_substitute(expr, x, r)` заменяет `x` на `r` и не допускает захвата свободных переменных:
+
+- Внутри `λx. ...` имя `x` перекрыто, поэтому там ничего не заменяется.
+- Если связанная переменная `p` в теле является свободной в `r`, сначала переименовывается связанная переменная. `_fresh_var` пробует `p`, затем `p1`, `p2` и так далее, пока имя не окажется вне набора запрещённых имён.
+
+Например, подстановка `y` в `λy. x` безопасна: связанная переменная переименовывается в `y1` до вставки `y`.
 
 <a id="ru-output"></a>
 
-## 7. Формат вывода
+## 8. Форматирование вывода и представление значений
 
-После вычисления `format_value` распознаёт распространённые формы и печатает их компактно. Всё остальное печатается как полностью заключённый в скобки терм из `__str__`, например `(λx. x)`.
+В этом разделе объясняется, как выводятся результаты. Это задуманное и работающее поведение, а не ошибка.
 
-| Форма | Печатается как |
-|---|---|
-| `λx. λt. λf. t`-подобная форма, `nil` (`nil`, `empty`, `λx. true`) | `nil` |
-| `λf. λx. f (f ... x)` с n применениями `f` (любое n, в том числе ноль) | число n |
-| `λt. λf. t` (`true`) | `true` |
-| пара вида `λf. ((f a) b)` | `(a, b)`, где a и b форматируются рекурсивно |
+Движок редукции всегда получает нормальную форму, то есть терм, состоящий только из лямбд и применений. Числа Чёрча, например `one`, это `λf. λx. (f x)`, а булево значение `true` это `λt. λf. t`. Это правильные нормальные формы, но их трудно читать. После редукции `format_value` узнаёт распространённые формы этих кодировок и печатает их как обычные значения. Декодирование применяется только к итоговому результату. Внутренние вычисления по-прежнему используют формы Чёрча.
 
-Внимание: `false` это `λt. λf. f`. У него та же форма, что у числа ноль, поэтому печатается как `0`, а не `false`. `zero` тоже печатается как `0`. Это следует из кода `format_value`; для различения используйте `iszero` или `if`.
+Основные случаи:
+
+| Вы вводите | Нормальная форма (внутренняя) | Печатается как |
+|---|---|---|
+| `zero` | `λf. λx. x` | `0` |
+| `one` | `λf. λx. (f x)` | `1` |
+| `two` | `λf. λx. (f (f x))` | `2` |
+| `plus two three` | `λf. λx. (f (f (f (f (f x)))))` | `5` |
+| `true` | `λt. λf. t` | `true` |
+| `false` | `λt. λf. f` | `0` (см. примечание ниже) |
+| `nil` | `λx. λt. λf. t` | `nil` |
+| `pair one two` | `λf. ((f one) two)` | `(1, 2)` |
+| `first (pair one two)` | `one` | `1` |
+| `λx. x` | `(λx. x)` | `(λx. x)` (не распознано, печатается как терм) |
+
+Правила, которые `format_value` применяет по порядку:
+
+1. Проверка `nil`: терм вида `λx. λt. λf. t`, где три параметра различны, печатается как `nil`. Имя `nil` в окружении это `λx. true`, у которого эта форма.
+2. Булево `true`: терм `λt. λf. t` (возвращается внешний параметр) печатается как `true`.
+3. Число Чёрча: терм `λf. λx. f (f (... x))` с `n` применениями `f` печатается числом `n`. Ноль тоже считается, поэтому `λf. λx. x` печатает `0`.
+4. Пара: терм `λf. ((f a) b)` печатается как `(a, b)`, где `a` и `b` форматируются по тем же правилам, рекурсивно. Поэтому пара пар может печататься как `((1, 2), 3)`.
+5. Всё остальное печатается как полностью заключённый в скобки терм из AST, например `(λx. (x y))`.
+
+Результат присваивания не печатается вообще. Результат инструкции-выражения всегда форматируется.
+
+### 8.1 Важное примечание: false и zero печатаются одинаково
+
+`false` это `λt. λf. f`. Число `zero` это `λf. λx. x`. Их структура одинакова, поэтому декодер печатает оба как `0`. Движок распознаёт форму терма и не знает, какой смысл вы имели в виду. Это следствие выбранных кодировок и `format_value`, и это задуманное поведение. Чтобы их различить, применяйте к значению `iszero` или `if`, а не читайте напечатанный вывод. Например, `not true` печатает `0`, что является булевым `false`.
+
+### 8.2 Почему это нормально
+
+Редуцированное значение печатается в самой читаемой форме. То, что `one` печатается как `1`, означает то же значение, что и `λf. λx. (f x)`, только в виде, который удобен для чтения. Нераспознанные термы, например `(λx. x)`, печатаются как терм, потому что это их нормальная форма, и у движка нет более короткого имени для них.
+
+<a id="ru-coin"></a>
+
+## 9. Значение coin
+
+`coin` это особое имя, которое представляет случайный бит. Оно вычисляется как `zero` (печатается `0`) или `one` (печатается `1`).
+
+Как это работает, по `_expand_env`: когда свободная переменная с именем `coin` встречается в выражении и в окружении есть и `zero`, и `one`, движок вызывает `random.choice` на этих двух значениях. Каждое вхождение `coin` выбирается отдельно.
+
+Запись окружения для `coin` установлена в `zero` в `build_default_env`. Эта запись не используется для расширения, потому что специальная проверка выполняется раньше. Она нужна только для того, чтобы `coin` появлялся в списке `env`.
+
+Примеры:
+
+```
+coin                 печатает 0 или 1, каждый раз случайно
+plus coin two        печатает 2 или 3 (coin это 0 или 1, прибавляется к two)
+pair coin coin       печатает (0, 0), (0, 1), (1, 0) или (1, 1)
+```
+
+В примере `pair coin coin` два вхождения выбираются независимо, поэтому возможны все четыре пары.
+
+Сохранённые значения фиксированы:
+
+```
+c = coin             c выбирается один раз, при присваивании
+plus c two           всегда используется один и тот же бит
+```
+
+Сохранённое значение не расширяется повторно, поэтому `c` сохраняет бит, полученный при присваивании. То же относится к любой записи окружения. Внутри пользовательской команды бота тело пересчитывается при каждом вызове, поэтому `coin` в теле случаен при каждом вызове.
+
+`coin` не запрашивается как несвязанное имя (раздел 12). Его нельзя перезаписать присваиванием в том же выражении, минуя окружение.
 
 <a id="ru-church"></a>
 
-## 8. Кодировки Чёрча и DEFAULT_ENV_SOURCE
+## 10. Церковное окружение (DEFAULT_ENV_SOURCE)
 
-`build_default_env()` вычисляет записи `DEFAULT_ENV_SOURCE` по порядку, поэтому поздние записи могут использовать ранние. Затем устанавливает `coin` в `zero`, хотя обычно `coin` перехватывается при раскрытии окружения (раздел 6).
+`build_default_env()` вычисляет записи `DEFAULT_ENV_SOURCE` по порядку, поэтому поздние записи могут ссылаться на ранние. `coin` задаётся после вычисления списка, как описано в разделе 9.
 
-### Булевы значения
+### 10.1 Булевы значения
 
-| Имя | Определение | Примечание |
+| Имя | Определение | Печатается |
 |---|---|---|
-| `true` | `λt. λf. t` | печатается как `true` |
-| `false` | `λt. λf. f` | печатается как `0` (раздел 7) |
+| `true` | `λt. λf. t` | `true` |
+| `false` | `λt. λf. f` | `0` (раздел 8.1) |
 | `and` | `λa. λb. ((a b) a)` | |
 | `or` | `λa. λb. ((a a) b)` | |
 | `not` | `λb. ((b false) true)` | |
 | `if` | `λp. λa. λb. ((p a) b)` | |
 
-### Пары и списки
+Примеры: `and true false` печатает `0`. `or false true` печатает `true`. `if true one two` печатает `1`.
+
+### 10.2 Пары и списки
 
 | Имя | Определение | Примечание |
 |---|---|---|
@@ -738,11 +989,13 @@ three             // печатает 3
 | `first`, `car` | `λp. (p true)` | одинаковы |
 | `second`, `cdr` | `λp. (p false)` | одинаковы |
 | `nil`, `empty` | `λx. true` | одинаковы; печатается как `nil` |
-| `null`, `isempty` | `λp. (p (λx. λy. false))` | одинаковы; `null nil` даёт `true` |
+| `null`, `isempty` | `λp. (p (λx. λy. false))` | одинаковы; `null nil` печатает `true` |
 | `tree` | `λd. λl. λr. ((pair d) ((pair l) r))` | |
 | `datum`, `left`, `right` | `first t`, `first (second t)`, `second (second t)` | |
 
-### Комбинаторы
+Кодировка списков строится на парах. `cons` строит пару, `nil` отмечает конец, а `null` проверяет его.
+
+### 10.3 Комбинаторы
 
 | Имя | Определение |
 |---|---|
@@ -753,313 +1006,252 @@ three             // печатает 3
 | `C` | `λx. λy. λz. ((x z) y)` |
 | `W` | `λx. λy. ((x y) y)` |
 
-### Числа Чёрча
+### 10.4 Числа Чёрча
 
-| Имя | Определение |
-|---|---|
-| `zero` | `λf. λx. x` |
-| `one` ... `ten` | `λf. λx. f^n x` (n применений `f`) |
-| `incr` | `λn. λf. λy. (f ((n f) y))` (следующее число) |
-| `plus` | `λm. λn. ((m incr) n)` |
-| `times` | `λm. λn. ((m (plus n)) zero)` |
-| `iszero` | `λn. ((n (λy. false)) true)` |
-| `pred` | `λn. λf. λx. (((n (λg. λh. (h (g f)))) (λu. x)) (λu. u))` |
-| `sub` | `λm. λn. ((n pred) m)`. Это вычитание с усечением: `sub two five` даёт `0`. |
-| `numeq` | `λm. λn. ((and (iszero ((sub m) n))) (iszero ((sub n) m)))` |
+| Имя | Определение | Печатается |
+|---|---|---|
+| `zero` | `λf. λx. x` | `0` |
+| `one` до `ten` | `λf. λx. f^n x` | от `1` до `10` |
+| `incr` | `λn. λf. λy. (f ((n f) y))` | следующее число |
+| `plus` | `λm. λn. ((m incr) n)` | сложение |
+| `times` | `λm. λn. ((m (plus n)) zero)` | умножение |
+| `iszero` | `λn. ((n (λy. false)) true)` | возвращает `true` для нуля |
+| `pred` | `λn. λf. λx. (((n (λg. λh. (h (g f)))) (λu. x)) (λu. u))` | предшественник, `pred zero` это `zero` |
+| `sub` | `λm. λn. ((n pred) m)` | вычитание с усечением: `sub two five` печатает `0` |
+| `numeq` | `λm. λn. ((and (iszero ((sub m) n))) (iszero ((sub n) m)))` | проверка равенства |
 
 Отрицательных чисел, деления и вещественных чисел нет.
 
-### Фибоначчи
+### 10.5 Фибоначчи
 
 | Имя | Определение |
 |---|---|
 | `fibstep` | `λp. ((pair (second p)) ((plus (first p)) (second p)))` |
 | `fib` | `λn. (first ((n fibstep) ((pair zero) one)))` |
 
-`fib n` даёт n-е число Фибоначчи, где F(0) = 0 и F(1) = 1. Он применяет `fibstep` n раз к паре (0, 1).
+`fib n` возвращает n-е число Фибоначчи, где F(0) = 0 и F(1) = 1. Он применяет `fibstep` n раз к паре (0, 1).
 
-### Арифметика Пеано и биективная двоичная система
+### 10.6 Пеано и биективные кодировки
 
-В исходных файлах нет пеановских типов «ноль и следующий» и нет биективной двоичной кодировки. Числа это только числа Чёрча. Прежний текст README на эти темы был неверным и удалён.
+Окружение по умолчанию не содержит типов в стиле Пеано и биективной двоичной кодировки. Числа это только числа Чёрча.
 
 <a id="ru-primitives"></a>
 
-## 9. Встроенные модули и примитивы
+## 11. Встроенные модули и примитивы
 
-### Модули
+### 11.1 Модули
 
-`import имя` копирует определения модуля в окружение:
+`import имя` копирует определения модуля в окружение.
 
 | Модуль | Определения | Обёртка |
 |---|---|---|
 | `fetch` | `fetch` | `λu. (__fetch u)` |
 | `fetcher` | `fetch` | то же, что `fetch` |
-| `re` | `rmatch`, `ifmatch` | см. ниже |
+| `re` | `rmatch`, `ifmatch` | см. 11.3 и 11.4 |
 
-Неизвестное имя модуля даёт `Unknown module '<имя>'`.
+Неизвестное имя даёт `Unknown module '<имя>'`.
 
-### `__fetch` (через `fetch`)
+### 11.2 fetch
 
-`__fetch` редуцируется так: сначала редуцируется аргумент. Затем запускается `_exec_fetch`:
+`fetch` запрашивает веб-страницу. Его аргумент сначала редуцируется, затем запускается `_exec_fetch`:
 
-1. Текст аргумента превращается в URL. `⠀` становится пробелом. `\` становится `.`. `~` становится `=`. Пробелы по краям обрезаются.
+1. Текст превращается в URL. `⠀` становится пробелом, `\` становится `.`, а `~` становится `=`. Пробелы по краям убираются.
 2. Если нет префикса `http://` или `https://`, добавляется `https://`.
 3. Параметры запроса после `?` перекодируются.
-4. Страница запрашивается с User-Agent `Mozilla/5.0` и таймаутом 8 секунд.
-5. `_to_plain_markdown` удаляет блоки `script`, `style`, `noscript`, превращает `<br>` и блочные теги в переводы строк, убирает остальные теги, раскодирует HTML, сжимает пробелы и удаляет пустые строки. Результат обрезается до 3000 символов.
-6. Результат это одно имя, где пробелы заменены на `⠀`, а переводы строк сохраняются как `⠀\n`.
+4. Запрос выполняется с User-Agent `Mozilla/5.0` и таймаутом 8 секунд.
+5. `_to_plain_markdown` удаляет блоки `script`, `style` и `noscript`, превращает `<br>` и блочные теги в переводы строк, убирает остальные теги, раскодирует HTML, сжимает пробелы и удаляет пустые строки. Результат обрезается до 3000 символов.
+6. Результат возвращается одним именем, пробелы заменены на `⠀`, а переводы строк сохранены как `⠀\n`.
 
 Любая ошибка даёт `fetch failed: <причина>`.
 
-Пример: `import fetch`, затем `fetch example\com` запрашивает `https://example.com` (`\` становится точкой).
+Пример: после `import fetch` выражение `fetch example\com` запрашивает `https://example.com`.
 
-### `__rmatch` (через `rmatch`)
+### 11.3 rmatch
 
 `rmatch s p` ищет в строке `s` регулярное выражение `p` через Python `re.search`.
 
 - Если совпадение есть, результат это найденный текст.
 - Если совпадения нет, результат это `nil`.
 
-Кодирование шаблона в `_decode_regex`:
+Кодирование шаблона (`_decode_regex`):
 
-- `~` становится `.` (любой символ). Используйте `~` там, где вы написали бы точку.
-- `||` становится буквальным `|`, то есть альтернацией регулярного выражения.
-- Одиночный `|` альтернацией не является. Он заменяется поочерёдно на `(` и `)`, поэтому `a|b` становится `a(b`, что является некорректным регулярным выражением. Для альтернации используйте `||`.
-- `(`, `)` и `.` нельзя записать в шаблоне, потому что токенизатор их удаляет или разбивает по ним. Группы и буквальная точка недоступны.
-- `⠀` в строке или шаблоне становится пробелом.
+- `~` становится `.`, то есть любым символом.
+- `||` становится `|`, то есть альтернацией регулярного выражения.
+- Одиночный `|` альтернацией не является. Он поочерёдно заменяется на `(` и `)`, поэтому `a|b` становится `a(b`, что некорректно. Используйте `||`.
+- `(`, `)` и `.` нельзя писать напрямую, потому что токенизатор их удаляет или разбивает по ним. Группы и буквальная точка недоступны.
+- `⠀` становится пробелом и в строке, и в шаблоне.
 
-Некорректное регулярное выражение даёт `Invalid regex '<шаблон>': ...`.
+Некорректный шаблон даёт `Invalid regex '<шаблон>': ...`.
 
-### `__ifmatch` (через `ifmatch`)
+### 11.4 ifmatch
 
-`ifmatch s p a b` возвращает `a`, если шаблон совпадает с `s`, и `b` в противном случае. Используется то же кодирование шаблона, что и в `rmatch`.
+`ifmatch s p a b` возвращает `a`, если шаблон совпадает с `s`, и `b` иначе. Используется то же кодирование шаблона, что и в `rmatch`.
 
-### Ограничения этих примитивов
+### 11.5 Безопасность
 
-Примитивы работают на машине хоста. `fetch` может запрашивать любой URL, доступный хосту, поэтому его не следует открывать ненадёжным пользователям без ограничений.
+Примитивы работают на машине хоста. `fetch` может запрашивать любой URL, доступный хосту. У него нет списка разрешённых адресов и аутентификации, поэтому не открывайте его ненадёжным пользователям без ограничений.
 
 <a id="ru-input"></a>
 
-## 10. Интерактивный ввод
+## 12. Интерактивный ввод
 
-Когда `run_source` получает callback `on_input`, несвязанные имена в инструкции можно задать во время работы. Имя запрашивается, только если оно:
+Когда бот вычисляет инструкцию, несвязанные имена можно задать в ходе диалога. Имя запрашивается, только если выполняются все условия:
 
-- одна латинская буква (например `a`), или
-- имя, оканчивающееся на `?` (например `x?`),
-- и не связано в окружении или лямбдой в том же выражении,
-- и не является `coin` и не является именем примитива.
+- это одна латинская буква (например `a`) или имя, оканчивающееся на `?` (например `x?`);
+- оно не связано в окружении и не связано лямбдой в том же выражении;
+- это не `coin` и не имя примитива.
 
 Более длинные несвязанные имена, например `foo`, не запрашиваются. Они остаются свободными и печатаются как есть.
 
-Запрос выглядит как `имя = ?` в боте и `имя = ` в REPL и при запуске файла. Значение разбирается, вычисляется и сохраняется в окружении.
-
-<a id="ru-repl"></a>
-
-## 11. REPL и командная строка
-
-`run.py` поддерживает такие вызовы:
-
-| Команда | Действие |
-|---|---|
-| `python run.py --repl` | Запускает REPL. Приглашение `λ> `. |
-| `python run.py <файл>` | Запускает файл. |
-| `python run.py` | Запускает `lambda.lc` в текущей папке. |
-
-Режим файла:
-
-- Файл читается как UTF-8. Если в нём есть `\lambda`, `Λ` или `𝜆`, файл перезаписывается на месте с `λ` перед запуском.
-- Каждая строка результата печатается.
-- При ошибке языка программа должна печатать в stderr и завершаться с кодом 1. Ошибка в коде мешает это сделать (раздел 13).
-
-REPL:
-
-- Баннер: `Lambster Calculus REPL (type \lambda for λ | env, :quit)`.
-- Набор `\lambda` сразу показывает `λ`. Ctrl-C очищает строку. Ctrl-D выходит.
-- `:quit` и `:exit` выходят из REPL. `env` и `:env` печатают окружение.
-- Окружение общее для всех строк, поэтому присваивания и импорты сохраняются на время сессии.
-- Если stdin не терминал, строка читается через `readline`, автозамена не применяется.
+Бот отвечает `<имя> = ?`. Следующее сообщение из того же чата разбирается и вычисляется как значение, затем сохраняется в окружении на время этого вычисления.
 
 <a id="ru-bot"></a>
 
-## 12. Команды бота в start.py
+## 13. Команды бота ВКонтакте в start.py
 
-Бот ВКонтакте использует тот же `module.py`. Правила:
+Бот ВКонтакте использует тот же движок. Его правила:
 
-- Работают только живые пользователи (положительный user id). Боты отклоняются.
+- Работают только живые пользователи (положительный user id). Боты игнорируются.
 - Сообщение считается лямбда-кодом, если его первая инструкция разбирается и оно начинается с `env`, `coin`, `import `, либо содержит `(`, `)`, `λ`, `=` или `;`.
-- Сообщения, начинающиеся с `/`, это команды, а не лямбда-код. Обычные запросы не начинаются с `/`.
-- Результаты выводятся с переносами строк. Если ввод был нормализован и в нём нет `;`, ответ показывает нормализованную форму, `→` и результат.
+- Сообщение, начинающееся с `/`, является командой бота, а не лямбда-кодом.
+- Результаты выводятся с переносами строк. Если ввод был нормализован и в нём нет `;`, ответ показывает нормализованную форму, стрелку `→` и результат.
 - Ошибки возвращаются как `Error: <сообщение>`.
-- Когда вычислитель запрашивает переменную, бот отвечает `<переменная> = ?`. Следующее сообщение из того же чата задаёт значение. Ожидание очищается после успеха или ошибки.
+- Когда движок запрашивает несвязанное имя, бот отвечает `<имя> = ?` (раздел 12). Ожидание очищается после успеха или ошибки.
 
-### /newenv
+### 13.1 /newenv
 
-Запрос срока жизни в коде написан по-английски:
-
-```
-⏳ How many hours should <имя> live? (1–24)
-```
-
-По-русски это: «Сколько часов должна жить команда <имя>? (1–24)». Ответьте целым числом от 1 до 24. Подтверждение: `✅ Saved <имя> for <N>h (in this subcommunity)` (в сообществе) или `(in your DM)` (в личных сообщениях).
+Создаёт пользовательскую команду, которая живёт заданное число часов.
 
 Синтаксис:
 
 ```
 /newenv <имя> = <инструкция1>; <инструкция2>; ...
-/newenv <имя> <инструкция>
 /newenv <имя> nil
 ```
 
-- Имя может начинаться с `/`. Триггер это имя как набрано, в нижнем регистре. Если сохранить `/double`, вызывать нужно `/double`. Если сохранить `double`, вызывать нужно `double`.
-- Имя должно состоять из латинских букв и цифр, после необязательного `/`. Иначе: `Error: Command name must be letters/digits (with optional leading '/').`
-- `nil` вместо тела удаляет команду. Ответ: `🗑️ Deleted <имя>.`
-- Каждая инструкция разбирается при сохранении. `import <модуль>` принимается только для имён из `BUILTIN_MODULES`.
-- Записи хранятся только в памяти. Каждая истекает через выбранное число часов. В групповых чатах они привязаны к чату, в личных сообщениях к ЛС.
+Шаги:
 
-Вызов: `<триггер> <аргумент>` применяет сохранённое тело к аргументу. Аргумент добавляется к последней инструкции. Если последняя инструкция имеет вид `имя = выражение`, аргумент применяется к `выражению`, и печатается имя.
+1. Отправьте `/newenv double = λn. plus n n`.
+2. Бот спрашивает: `⏳ How many hours should double live? (1–24)`. Этот текст выводится на английском, как в коде.
+3. Ответьте целым числом от 1 до 24. Подтверждение: `✅ Saved double for <N>h (in this subcommunity)` (в сообществе) или `(in your DM)` (в личных сообщениях).
+
+Правила:
+
+- Имя может начинаться с `/`. Сохранённое имя это введённое имя в нижнем регистре. Если сохранить `/double`, вызывать нужно `/double`. Если сохранить `double`, вызывать нужно `double`.
+- Имя должно состоять из латинских букв или цифр, после необязательного `/`. Иначе ответ: `Error: Command name must be letters/digits (with optional leading '/').`
+- Каждая инструкция разбирается при сохранении. Ошибка разбора возвращает `Error in expression: <сообщение>`. `import <модуль>` принимается только для имён из `BUILTIN_MODULES`.
+- Часы должны быть целым числом от 1 до 24. Другой ввод возвращает `Please enter a whole number of hours from 1 to 24.`, а число вне диапазона даёт `Hours must be between 1 and 24.`
+- `/newenv <имя> nil` сразу удаляет команду и отвечает `🗑️ Deleted <имя>.`
+- Хранение только в памяти. Каждая запись истекает через свои часы. В групповых чатах она хранится для чата, в личных сообщениях для ЛС.
+
+Вызов команды: `<имя> <аргумент>` применяет сохранённое тело к аргументу. Аргумент добавляется к последней инструкции. Если она имеет вид `имя = выражение`, аргумент применяется к `выражению`.
 
 <a id="ru-limits"></a>
 
-## 13. Ограничения и известные проблемы
+## 14. Ограничения и известные проблемы
 
 ### Язык
 
-- Нет деления, отрицательных чисел, вещественных чисел и строк помимо имён.
+- Нет деления, отрицательных чисел, вещественных чисел и строковых значений помимо имён.
 - Числа только Чёрча. `sub` усекает до нуля.
-- `false` и `zero` оба печатаются как `0`.
-- Точки вне параметра лямбды удаляются, поэтому `a.b` это `a b`.
-- Обычная обратная косая черта не лямбда. Лямбдами являются только `\lambda`, `λ`, `Λ` и `𝜆`.
-- Нормальный порядок редуцирует под связывателями и также редуцирует неиспользуемые аргументы. Некоторые термы с нормальной формой могут считаться медленно, а незавершающиеся термы упираются в лимит 200000 шагов.
-- Каждый шаг редукции просматривает весь терм, поэтому большие вычисления медленные.
+- `false` и `zero` оба печатаются как `0` (раздел 8.1).
+- Точки вне параметра лямбды отбрасываются, поэтому `a.b` читается как `a b`.
+- Обычная обратная косая черта лямбдой не является. Лямбдами являются только `\lambda`, `λ`, `Λ` и `𝜆`.
+- `λxy.` это один параметр с именем `xy`. Сокращённая запись нескольких параметров не поддерживается.
+- Точка должна стоять сразу после параметра (`λx.`), а не после пробела.
+- Нормальный порядок редуцирует под связывателями и тоже редуцирует неиспользуемые аргументы. Термы, у которых есть нормальная форма, могут считаться медленно, а незавершающиеся термы останавливаются на 200000 шагах.
+- Каждый шаг просматривает весь терм, поэтому большие вычисления медленные.
 - Присваивания вычисляются сразу.
-- Несвязанные имена из нескольких символов не запрашиваются (раздел 10).
-- Выражения, превышающие предел рекурсии Python (в `module.py` он равен 20000), вызывают `RecursionError`, который не является `LambdaCalculusError`.
+- Несвязанные имена из нескольких символов не запрашиваются (раздел 12).
+- Выражения глубже предела рекурсии (в `module.py` он равен 20000) вызывают `RecursionError`, который не является `LambdaCalculusError`.
 
 ### Регулярные выражения и fetch
 
-- Одиночный `|` не означает альтернацию (раздел 9). Используйте `||`.
-- Нет групп и нет буквальной точки в шаблонах.
-- У `fetch` нет списка разрешённых адресов и нет аутентификации. Вывод ограничен 3000 символами.
-
-### Известная ошибка в run.py
-
-`run.py` ловит `module.LambsterError`, но `module.py` определяет `LambdaCalculusError`. Выражение в `except` вычисляется при возникновении ошибки, поэтому вместо нужного сообщения возникает `AttributeError`. Исправление: заменить `LambsterError` на `LambdaCalculusError` в обоих блоках `except` в `run.py`.
+- Одиночный `|` не является альтернацией (раздел 11.3). Используйте `||`.
+- Шаблоны не могут содержать группы или буквальную точку.
+- У `fetch` нет списка разрешённых адресов и аутентификации. Вывод ограничен 3000 символами.
 
 ### Бот
 
 - Всё состояние в памяти. Перезапуск очищает пользовательские команды, незавершённые присваивания и ожидание ввода.
-- Эвристика `_looks_like_lambda` решает, является ли сообщение кодом. Обычные предложения с `(` или `=` могут быть приняты за код.
+- Проверка `_looks_like_lambda` решает, является ли сообщение кодом. Обычные предложения с `(` или `=` могут быть приняты за код.
 
 <a id="ru-examples"></a>
 
-## 14. Примеры
+## 15. Примеры
 
-Результаты ниже выведены чтением `module.py`. В этом обзоре их не выполняли. Запустите их, чтобы проверить.
+Результаты ниже выведены чтением `module.py`. В этом обзоре их не выполняли. Проверьте их в боте, прежде чем полагаться на них.
 
-Арифметика в REPL:
+Арифметика:
 
 ```
-λ> plus two three
-5
-λ> times two three
-6
-λ> pred five
-4
-λ> sub two five
-0
-λ> fib ten
-55
+plus two three        печатает 5
+times two three       печатает 6
+pred five             печатает 4
+sub two five          печатает 0
+fib ten               печатает 55
 ```
 
 Булевы значения:
 
 ```
-λ> iszero zero
-true
-λ> not true
-0
-λ> numeq two two
-true
+iszero zero           печатает true
+not true              печатает 0       (булево false)
+numeq two two         печатает true
 ```
-
-`not true` печатает `0`, то есть `false` (раздел 7).
 
 Пары:
 
 ```
-λ> first (pair one two)
-1
-λ> pair one two
-(1, 2)
+first (pair one two)  печатает 1
+pair one two          печатает (1, 2)
 ```
 
-Присваивание и запрашиваемое свободное имя:
+Присваивание:
 
 ```
-λ> double = λn. plus n n
-λ> double three
-6
-λ> (plus a) two
-a = ?
-three
-5
+double = λn. plus n n
+double three          печатает 6
 ```
 
-Регулярные выражения с модулем `re`:
+Запрос свободного имени (бот спрашивает `a = ?`):
 
 ```
-λ> import re
-λ> rmatch hello hel~o
-hello
-λ> rmatch hello xyz
-nil
-λ> ifmatch hello h~llo yes no
-yes
+plus a two            бот спрашивает: a = ?
+three                 ответ, затем печатает 5
 ```
 
-Альтернация в регулярном выражении через `||`:
+Coin:
 
 ```
-λ> ifmatch cat dog||cat found missing
-found
+coin                  печатает 0 или 1, случайно
+plus coin two         печатает 2 или 3, случайно
 ```
 
-Пользовательская команда в боте (в личных сообщениях, срок 2 часа):
+Регулярные выражения:
+
+```
+rmatch hello hel~o    печатает hello
+rmatch hello xyz      печатает nil
+ifmatch hello h~llo yes no    печатает yes
+ifmatch cat dog||cat found missing    печатает found
+```
+
+Пользовательская команда бота в ЛС на 2 часа:
 
 ```
 /newenv double = λn. plus n n
 ```
 
-На запрос срока ответьте `2`. Затем:
-
-```
-double two
-4
-```
-
-Удалить:
-
-```
-/newenv double nil
-```
+На запрос часов ответьте `2`. Затем отправьте `double two`, что напечатает 4. Удалить: `/newenv double nil`.
 
 <a id="ru-setup"></a>
 
-## 15. Настройка
+## 16. Настройка
 
-Для бота ВКонтакте:
-
-1. Положите `module.py` и `run.py` в `~/Desktop/Lambda Calculus` или добавьте эту папку в `sys.path`.
+1. Положите `module.py` в `~/Desktop/Lambda Calculus` или добавьте эту папку в `sys.path`.
 2. Установите `vkbottle` и `python-dotenv`.
-3. Создайте файл `.env` в `MyTool/` с `myToken=...` (код читает `myToken` через `start.py`; `main.py` импортирует `config.myToken`, которого нет в репозитории). Не коммитьте настоящие токены. Файл `MyTool/.env` в этом репозитории нужно считать чувствительным: если в нём рабочий токен, перевыпустите его и уберите файл из систем контроля версий.
+3. Создайте `MyTool/.env` с `myToken=...`. `start.py` читает токен, а `main.py` импортирует `config.myToken`, который не закоммичен. Не коммитьте настоящие токены. Если `MyTool/.env` в этом репозитории содержит рабочий токен, перевыпустите его и уберите файл из систем контроля версий.
 4. Из `MyTool/` запустите `python main.py`.
-
-Для REPL и файлов:
-
-```
-cd "~/Desktop/Lambda Calculus"
-python run.py --repl
-python run.py program.lc
-```
 
 [Наверх](#top)
