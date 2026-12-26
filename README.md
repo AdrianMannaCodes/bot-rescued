@@ -953,38 +953,56 @@ if (iszero zero) yes no
 
 ### 1. What counts as an input
 
-An input is a name that the engine asks for while a statement runs. The bot replies `<name> = ?` and uses your next message as the value. Two kinds of names are prompted:
+An input is a free name in your expression that is not defined yet. When the engine reaches it, evaluation pauses and the bot asks you in chat. Your next message is the value, and evaluation continues.
 
-- a name that ends with `?`, such as `x?` or `y?` (always prompted, any length);
-- a single letter that passes `isalpha()`, such as `a` or `b` (Unicode letters are accepted).
+A free name prompts you when either of these is true:
 
-Any other free name is not prompted. It stays a free variable.
+- **Question-phrase variable.** The name ends with `?`. The bot sends that exact text as the prompt message. Write spaces as the braille blank `⠀` (U+2800), so the whole question stays one token. Do not put `(` or `)` inside the question. Use square brackets instead, such as `[a/b]`, so the parser does not split the token.
+- **Single-letter variable.** The name is one ASCII letter, such as `x`, `y` or `z`. The bot asks `x = ?`.
 
-A name is not prompted if it is already in the environment, or if a lambda in the same expression binds it.
+Any other free name is not prompted. It stays a free variable. A name is also not prompted if it is already defined in the environment, or if a lambda in the same expression binds it.
 
-### 2. Two inputs with question suffixes
+### 2. Question prompts with the braille blank
 
-```
-plus x? y?
-```
-
-The bot asks for `x?` first, then `y?`, one at a time. After both answers, it prints the sum. Each answer is evaluated as a lambda term, so a number like `3` becomes Church three, and `two` becomes Church two.
-
-### 3. Two single-letter inputs
+Use `⠀` instead of regular spaces inside a question, and avoid parentheses inside it:
 
 ```
-plus a b
+name = What's⠀your⠀name?;
+((pair Hello,) name)
 ```
 
-The bot asks `a = ?`, then `b = ?`. The result is the sum.
+The bot sends `What's your name?` as the prompt. Your reply is stored under `name?`, and the second statement prints a pair built from `Hello,` and your reply.
 
-### 4. Sequential prompting
+To prompt for something with options, use square brackets:
 
-Inputs are asked in the order they are found in the expression, one per reply. You must answer each prompt before the statement runs. If you send a message that starts with `/`, it is treated as a command, not an answer, so the prompt stays open.
+```
+q = Pick⠀one⠀[a/b]?;
+q
+```
 
-### 5. Combining inputs in a single statement
+### 3. Single-letter inputs
 
-You can put both inputs in one expression, or spread them over statements with a name:
+```
+plus x y
+```
+
+The bot asks `x = ?`, then `y = ?`. The result is the sum. Only ASCII letters count. A single Cyrillic letter such as `а` is not prompted, so write a name like `x?` instead.
+
+### 4. How your reply is parsed
+
+What you type as a reply is read in one of three ways:
+
+- **Lambda expression.** If your reply contains parentheses, `λ`, `\lambda`, `Λ` or `𝜆`, the engine evaluates it as code. For example `(plus two three)` or `\lambda x. x`.
+- **Built-in name.** If your reply is the name of an environment value, such as `four`, `true` or `zero`, the input is bound to that built-in value.
+- **Plain word or phrase.** Any other reply, such as `Sveta` or `New York`, is converted to a single `⠀`-joined token and bound as a value. `New York` becomes `New⠀York`, so the parser does not crash on the space.
+
+### 5. Sequential prompting
+
+Inputs are asked in the order they appear in the expression, one per reply. You must answer each prompt before the statement runs. A message that starts with `/` is treated as a command, not an answer, so the prompt stays open.
+
+### 6. Combining inputs in a single statement
+
+You can put both inputs in one expression, or split them across statements using a name:
 
 ```
 total = plus x? y?
@@ -993,9 +1011,9 @@ total
 
 The first line asks for `x?` and `y?`, then stores the result in `total`. The second line prints it.
 
-Inputs are not stored between separate messages, except through a named result: the stored value only lives in the statement that asked for it.
+Inputs are not kept between separate messages, except through a named result. A stored value only exists in the chat that asked for it, and an answer is only used for the statement that requested it.
 
-### 6. Making a two-input program
+### 7. Making a two-input program
 
 Write a lambda that takes both values, then apply it to the inputs:
 
@@ -1004,9 +1022,28 @@ add2 = λa. λb. plus a b
 add2 x? y?
 ```
 
-The `λa. λb.` parameters are bound by the lambda, so `a` and `b` are not prompted here. `x?` and `y?` are prompted.
+The parameters `a` and `b` are bound by the lambda, so they are not prompted. `x?` and `y?` are prompted.
 
-### 7. Defining a reusable command with /newenv
+### 8. Regex checks with ifmatch in a quiz
+
+`ifmatch haystack pattern true-branch false-branch` returns the first branch if the pattern matches the haystack, and the second branch otherwise. The pattern is written between `|` delimiters. Each `|` becomes a parenthesis, so `|?i|^is$` is read as `(?i)^is$`, which is a case-insensitive match for `is`.
+
+The following quiz is a complete `/newenv` command. It asks two questions with square-bracket options and scores the answers:
+
+```
+/newenv /a1quiz =
+  import re;
+  q1 = 1-⠀She⠀___⠀from⠀Russia⠀[am/is/are]?;
+  s1 = ifmatch q1 |?i|^is$ one zero;
+  q2 = 2-⠀___⠀you⠀like⠀coffee⠀[Do/Does]?;
+  s2 = ifmatch q2 |?i|^do$ one zero;
+  total = plus s1 s2;
+  if (numeq total two) Perfect⠀2/2! ((pair Score:) total)
+```
+
+The pattern `|?i|^is$` matches a reply that is `is`, `Is` or `IS`. The `^` and `$` anchors make it match only the whole answer, so `is not` does not match.
+
+### 9. Defining a reusable command with /newenv
 
 `/newenv` stores a command for one chat (a subcommunity chat or your own DM). Syntax:
 
@@ -1014,7 +1051,7 @@ The `λa. λb.` parameters are bound by the lambda, so `a` and `b` are not promp
 /newenv <name> = <stmt1>; <stmt2>; ...
 ```
 
-The name can start with `/` (the slash is removed). It must contain only ASCII letters and digits. Statements are separated by `;`. `import <module>` is allowed for built-in modules.
+The name can start with `/`, which is removed. It must contain only ASCII letters and digits. Statements are separated by `;`. `import <module>` is allowed for built-in modules.
 
 After a valid command, the bot asks:
 
@@ -1033,6 +1070,8 @@ Example:
 ```
 
 Calling: send the command name, followed by an optional argument. With an argument, the bot applies the last statement to it. For `name = rhs`, it runs `name = (rhs arg)` and then prints `name`. Otherwise it runs `(last arg)`.
+
+Input prompts work inside commands too. If a command's body uses a question-phrase or single-letter name, the bot asks for it when the command is called.
 
 Deleting: `/newenv <name> = nil` removes the command in the current chat.
 
@@ -1994,49 +2033,67 @@ if (iszero zero) yes no
 
 ### 1. Что считается входным данным
 
-Входной данный это имя, которое движок спрашивает во время выполнения выражения. Бот отвечает `<имя> = ?` и использует ваш следующий текст как значение. Спрашиваются два вида имён:
+Входное данное это свободное имя в выражении, которое ещё не определено. Когда движок до него доходит, вычисление приостанавливается, и бот спрашивает вас в чате. Ваше следующее сообщение становится значением, и вычисление продолжается.
 
-- имя, заканчивающееся на `?`, например `x?` или `y?` (всегда спрашивается, любой длины);
-- одна буква, проходящая `isalpha()`, например `a` или `b` (принимаются буквы Unicode).
+Свободное имя запрашивается, если выполняется одно из условий:
 
-Любое другое свободное имя не запрашивается и остаётся свободной переменной.
+- **Вопрос-фраза.** Имя заканчивается на `?`. Бот отправляет этот текст как сообщение-запрос. Пробелы в вопросе пишите как шрифтовой пробел `⠀` (U+2800), чтобы весь вопрос оставался одним токеном. Не ставьте внутри вопроса `(` и `)`, используйте квадратные скобки, например `[a/b]`, чтобы парсер не разбивал токен.
+- **Однобуквенная переменная.** Имя состоит из одной латинской буквы, например `x`, `y` или `z`. Бот спрашивает `x = ?`.
 
-Имя не запрашивается, если оно уже есть в окружении или связано лямбдой в том же выражении.
+Любое другое свободное имя не запрашивается и остаётся свободной переменной. Имя также не запрашивается, если оно уже есть в окружении или связано лямбдой в том же выражении.
 
-### 2. Два входных данных с суффиксом `?`
+### 2. Вопросы с шрифтовым пробелом
 
-```
-plus x? y?
-```
-
-Бот спрашивает сначала `x?`, затем `y?`, по одному. После обоих ответов он печатает сумму. Каждый ответ вычисляется как лямбда-терм, поэтому `3` становится церковным три, а `two` — церковным два.
-
-### 3. Два входных данных-буквы
+Используйте `⠀` вместо обычных пробелов внутри вопроса и не ставьте скобки:
 
 ```
-plus a b
+name = What's⠀your⠀name?;
+((pair Hello,) name)
 ```
 
-Бот спрашивает `a = ?`, затем `b = ?`. Результат сумма.
+Бот отправляет `What's your name?` как запрос. Ваш ответ сохраняется под именем `name?`, и вторая инструкция выводит пару из `Hello,` и вашего ответа.
 
-### 4. Последовательный запрос
+Чтобы спросить с вариантами, используйте квадратные скобки:
 
-Входные данные запрашиваются в порядке появления в выражении, по одному ответу за раз. Нужно ответить на каждый запрос до запуска выражения. Сообщение, начинающееся с `/`, считается командой, а не ответом, поэтому запрос остаётся активным.
+```
+q = Pick⠀one⠀[a/b]?;
+q
+```
 
-### 5. Комбинирование входных в одном утверждении
+### 3. Однобуквенные входные данные
 
-Можно записать оба входа в одном выражении или разбить их по утверждениям с именем:
+```
+plus x y
+```
+
+Бот спрашивает `x = ?`, затем `y = ?`. Результат это сумма. Учитываются только латинские буквы. Одиночная кириллическая буква, например `а`, не запрашивается, поэтому используйте имя вида `x?`.
+
+### 4. Как разбирается ваш ответ
+
+Ваш ответ читается одним из трёх способов:
+
+- **Лямбда-выражение.** Если ответ содержит скобки, `λ`, `\lambda`, `Λ` или `𝜆`, движок вычисляет его как код. Например `(plus two three)` или `\lambda x. x`.
+- **Встроенное имя.** Если ответ совпадает с именем из окружения, например `four`, `true` или `zero`, входное данное связывается с этим встроенным значением.
+- **Обычное слово или фраза.** Любой другой ответ, например `Sveta` или `New York`, превращается в один токен через `⠀` и связывается как значение. `New York` становится `New⠀York`, поэтому парсер не падает из-за пробела.
+
+### 5. Последовательный запрос
+
+Входные данные запрашиваются в порядке появления в выражении, по одному на ответ. Нужно ответить на каждый запрос до запуска инструкции. Сообщение, начинающееся с `/`, считается командой, а не ответом, поэтому запрос остаётся открытым.
+
+### 6. Комбинирование входных данных в одной инструкции
+
+Можно записать оба входа в одном выражении или разнести их по инструкциям с помощью имени:
 
 ```
 total = plus x? y?
 total
 ```
 
-Первая строка запрашивает `x?` и `y?`, затем сохраняет результат в `total`. Вторая строка его печатает.
+Первая строка запрашивает `x?` и `y?`, затем сохраняет результат в `total`. Вторая строка его выводит.
 
-Входные данные не сохраняются между отдельными сообщениями, кроме именованного результата: значение живёт только в выражении, которое его запросило.
+Входные данные не сохраняются между отдельными сообщениями, кроме именованного результата. Сохранённое значение существует только в чате, который его запросил, и ответ используется только для инструкции, которая его запросила.
 
-### 6. Программа с двумя входами
+### 7. Программа с двумя входными данными
 
 Напишите лямбду, которая принимает оба значения, и примените её к входам:
 
@@ -2045,17 +2102,36 @@ add2 = λa. λb. plus a b
 add2 x? y?
 ```
 
-Параметры `λa. λb.` связываются лямбдой, поэтому `a` и `b` здесь не запрашиваются. `x?` и `y?` запрашиваются.
+Параметры `a` и `b` связаны лямбдой, поэтому не запрашиваются. `x?` и `y?` запрашиваются.
 
-### 7. Определение повторно используемой команды через /newenv
+### 8. Проверка регулярными выражениями через ifmatch в викторине
 
-`/newenv` сохраняет команду для одной беседы (подсообщества или ваш личный диалог с ботом). Синтаксис:
+`ifmatch строка шаблон ветка-истина ветка-ложь` возвращает первую ветку, если шаблон совпадает со строкой, иначе вторую. Шаблон записывается между разделителями `|`. Каждый `|` превращается в скобку, поэтому `|?i|^is$` читается как `(?i)^is$`, то есть совпадение без учёта регистра для `is`.
+
+Ниже полная команда `/newenv`: викторина с двумя вопросами и вариантами в квадратных скобках, которая подсчитывает баллы:
+
+```
+/newenv /a1quiz =
+  import re;
+  q1 = 1-⠀She⠀___⠀from⠀Russia⠀[am/is/are]?;
+  s1 = ifmatch q1 |?i|^is$ one zero;
+  q2 = 2-⠀___⠀you⠀like⠀coffee⠀[Do/Does]?;
+  s2 = ifmatch q2 |?i|^do$ one zero;
+  total = plus s1 s2;
+  if (numeq total two) Perfect⠀2/2! ((pair Score:) total)
+```
+
+Шаблон `|?i|^is$` совпадает с ответом `is`, `Is` или `IS`. Якоря `^` и `$` дают совпадение только со всем ответом, поэтому `is not` не совпадёт.
+
+### 9. Определение повторно используемой команды через /newenv
+
+`/newenv` сохраняет команду для одного чата (чат подсообщества или ваш личный диалог с ботом). Синтаксис:
 
 ```
 /newenv <имя> = <stmt1>; <stmt2>; ...
 ```
 
-Имя может начинаться с `/` (слэш удаляется). Оно должно содержать только латинские буквы и цифры. Утверждения разделяются `;`. Для встроенных модулей разрешён `import <модуль>`.
+Имя может начинаться с `/`, который удаляется. Оно должно содержать только латинские буквы и цифры. Инструкции разделяются `;`. Для встроенных модулей разрешено `import <модуль>`.
 
 После корректной команды бот спрашивает:
 
@@ -2070,18 +2146,20 @@ add2 x? y?
 ```
 /newenv /double = λx. plus x x
 6                     // ответ на вопрос о часах
-/double 3             // печатает 6
+/double 3             // выводит 6
 ```
 
-Вызов: отправьте имя команды и аргумент (необязательный). Если аргумент есть, бот применяет последний утверждение к нему. Для `name = rhs` он выполняет `name = (rhs arg)` и печатает `name`. Иначе выполняет `(last arg)`.
+Вызов: отправьте имя команды и необязательный аргумент. Если аргумент есть, бот применяет последнее утверждение к нему. Для `name = rhs` он выполняет `name = (rhs arg)` и выводит `name`. Иначе выполняет `(last arg)`.
 
-Удаление: `/newenv <имя> = nil` удаляет команду в текущей беседе.
+Запросы входных данных работают и внутри команд. Если тело команды использует вопрос-фразу или однобуквенное имя, бот запросит его при вызове команды.
+
+Удаление: `/newenv <имя> = nil` удаляет команду в текущем чате.
 
 Заметки:
 
-- Команды закреплены за беседой. Команда, заданная в одной беседе, не видна в другой.
-- Команды проверяются только по синтаксису при определении. Ошибки выполнения появляются при вызове.
-- Команда перевычисляется при каждом вызове, поэтому `coin` в теле каждый раз случайный.
+- Команды привязаны к чату. Команда, заданная в одном чате, не видна в другом.
+- Команды проверяются на синтаксис только при определении. Ошибки выполнения появляются при вызове.
+- Команда пересчитывается при каждом вызове, поэтому `coin` в теле каждый раз случайный.
 - Истёкшие команды удаляются при следующем поиске.
 
 [Наверх](#top)
