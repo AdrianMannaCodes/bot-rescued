@@ -18,9 +18,17 @@ async def register_handlers(bot: Bot):
     kb = Keyboard()
     
     for i in KBENV:
-        kb.add(Text(i))
+        counter = KBENV.index(i)-1
+        if counter % 2 == 1 and counter != KBENV[-1]:
+            kb.add(Text(i, payload={"action": "category", "value": i}))
+        elif counter==KBENV[-1]:
+            kb.row()
+            kb.add(Text(i, payload={"action": "category", "value": i}))
+            kb.row()
+        else:
+            kb.add(Text(i, payload={"action": "category", "value": i}))
+            kb.row()
 
-    kb.row()
     kb.add(Text("back"), color=KeyboardButtonColor.NEGATIVE)
     MAINKB = kb.get_json()
     @bot.on.message(text=["hello", "Hello"])
@@ -28,28 +36,29 @@ async def register_handlers(bot: Bot):
         await message.answer("Pick an action", keyboard=MAINKB)
         
     bot.on.message(func=lambda m: (m.get_payload_json() or {}).get("action") == "category")(
-        lambda m: (
-            f(m.answer("Coming soon. You can setup commands manually with /newenv if you'd like to use early (note: text only)."))
-            if (category := (m.get_payload_json() or {}).get("value")) == education
-            else (
+    lambda m: (
+        f(m.answer(warning))
+        if (category := (m.get_payload_json() or {}).get("value")) == "games"
+        else (
             f(m.answer(warning))
-            if category == education
+            if category == "education"
             else (
-            f(m.answer(warning))
-            if category == podcast
-            else (
-            f(m.answer(warning))
-            if category == design
-            else (
-            f(m.answer(warning))
-            if category == vklambda_help
-            else None
-            )
-            )
-            )
+                f(m.answer(warning))
+                if category == "podcast"
+                else (
+                    f(m.answer(warning))
+                    if category == "design"
+                    else (
+                        f(m.answer(warning))
+                        if category == "vklambda_help"
+                        else f(m.answer("Unknown category."))
+                        )
+                    )
+                )
             )
         )
     )
+
     
     
 
