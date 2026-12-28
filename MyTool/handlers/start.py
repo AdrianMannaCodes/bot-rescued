@@ -19,7 +19,7 @@ CUSTOM_ENV: dict[tuple[int, str], dict] = {}
 def _is_allowed_context(user_id: int, peer_id: int) -> bool:
   if user_id <= 0:
     return False
-  if peer_id > 2_000_000_000:
+  if peer_id > 2000000000:
     return not ALLOWED_CHAT_IDS or peer_id in ALLOWED_CHAT_IDS
   return peer_id == user_id
 
