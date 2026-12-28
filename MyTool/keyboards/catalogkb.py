@@ -6,7 +6,7 @@ from vkbottle.bot import Message
 from asyncio import create_task as f
 from vkbottle import BaseStateGroup as State
 
-warning = "Coming soon. You can setup commands manually with /newenv if you'd like to use early (note: text only)."
+warning = "Coming soon. You can set up commands manually with /newenv if you'd like to use early (note: text only)."
 
 class input(State):
     None
@@ -19,9 +19,9 @@ async def register_handlers(bot: Bot):
     
     for i in KBENV:
         counter = KBENV.index(i)-1
-        if counter % 2 == 1 and counter != KBENV[-1]:
+        if counter % 2 == 1 and counter != 5:
             kb.add(Text(i, payload={"action": "category", "value": i}))
-        elif counter==KBENV[-1]:
+        elif counter==5:
             kb.row()
             kb.add(Text(i, payload={"action": "category", "value": i}))
             kb.row()
