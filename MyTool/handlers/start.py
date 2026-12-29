@@ -7,8 +7,6 @@ sys.path.append(str(Path.home() / "Desktop" / "Lambda Calculus"))
 from vkbottle import Bot
 from asyncio import create_task as f
 import module
-from time import sleep
-import asyncio
 
 ALLOWED_CHAT_IDS: set[int] = set()
 
@@ -16,25 +14,32 @@ PENDING_LC: dict[int, dict] = {}
 PENDING_NEWENV: dict[tuple[int, int], dict] = {}
 CUSTOM_ENV: dict[tuple[int, str], dict] = {}
 
-def _is_allowed_context(user_id: int, peer_id: int) -> bool:
-  if user_id <= 0:
-    return False
-  if peer_id > 2000000000:
-    return not ALLOWED_CHAT_IDS or peer_id in ALLOWED_CHAT_IDS
-  return peer_id == user_id
+BATTERY_DURATION = 25 * 3600  # 25 hours in seconds
+BATTERY_START = time.time()
 
-def _purge_expired() -> None:
-  now = time.time()
-  for k in [k for k, v in CUSTOM_ENV.items() if v["expires_at"] <= now]:
-    CUSTOM_ENV.pop(k, None)
+_battery_rem = lambda: max(0.0, BATTERY_DURATION - (time.time() - BATTERY_START))
+_battery_dead = lambda: _battery_rem() <= 0
+_battery_msg = lambda rem=_battery_rem: (
+  "λ 🪫 [░░░░░░░░░░] 0% — Battery dead (25h elapsed). Owner must restart Lambda to recharge!"
+  if rem() <= 0 else (
+    lambda pct=round((rem() / BATTERY_DURATION) * 100), hrs=int(rem() // 3600), mins=int((rem() % 3600) // 60): (
+      f"{'λ 🔋' if pct > 20 else '🪫'} [{'█' * round(pct / 10)}{'░' * (10 - round(pct / 10))}] {pct}% ({hrs}h {mins:02d}m left of 25h)"
+    )
+  )()
+)
 
-def _chat_extra_defs(peer_id: int) -> dict[str, str]:
-  _purge_expired()
-  return {
-    v["env_key"]: v["code"]
-    for (p_id, _), v in CUSTOM_ENV.items()
-    if p_id == peer_id
-  }
+_allowed = lambda uid, pid: (
+  False if uid <= 0 else (
+    (not ALLOWED_CHAT_IDS or pid in ALLOWED_CHAT_IDS) if pid > 2_000_000_000 else (pid == uid)
+  )
+)
+
+_purge = lambda: [CUSTOM_ENV.pop(k, None) for k in [k for k, v in CUSTOM_ENV.items() if v["expires_at"] <= time.time()]]
+
+_extra_defs = lambda pid: (
+  _purge(),
+  {v["env_key"]: v["code"] for (p, _), v in CUSTOM_ENV.items() if p == pid},
+)[1]
 
 def _looks_like_lambda(text: str) -> bool:
   clean = module.normalize_lambda(text).strip()
@@ -55,9 +60,8 @@ def _looks_like_lambda(text: str) -> bool:
   except Exception:
     return False
 
-def _build_callable_program(cmd_src: str, arg_str: str) -> str:
-  norm = module.normalize_lambda(cmd_src).strip()
-  stmts = [s.strip() for s in norm.split(";") if s.strip()]
+def _callable_prog(cmd_src: str, arg_str: str) -> str:
+  stmts = [s.strip() for s in module.normalize_lambda(cmd_src).strip().split(";") if s.strip()]
   if not arg_str:
     return "; ".join(stmts)
   last = stmts[-1]
@@ -69,8 +73,8 @@ def _build_callable_program(cmd_src: str, arg_str: str) -> str:
     stmts[-1] = f"({last} {arg_str})"
   return "; ".join(stmts)
 
-def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, extra_defs: dict[str, str] | None = None) -> str:
-  normalized_code = module.normalize_lambda(raw_code)
+def _eval_lc(raw_code: str, preset_inputs: dict[str, str], peer_id: int, extra_defs: dict[str, str] | None = None) -> str:
+  normalized = module.normalize_lambda(raw_code)
   env = module.build_default_env()
 
   if extra_defs:
@@ -92,19 +96,14 @@ def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, 
     def __init__(self, var_name: str):
       self.var_name = var_name
 
-  def vk_on_input(var_name: str) -> str:
-    raise NeedInput(var_name)
-
   try:
-    results = module.run_source(normalized_code, env=env, on_input=vk_on_input)
+    results = module.run_source(normalized, env=env, on_input=lambda var: (_ for _ in ()).throw(NeedInput(var)))
     PENDING_LC.pop(peer_id, None)
     out = "\n".join(results) if results else "(no output)"
-    if normalized_code != raw_code and ";" not in raw_code:
-      return f"{normalized_code}\n→ {out}"
-    return out
+    return f"{normalized}\n→ {out}" if (normalized != raw_code and ";" not in raw_code) else out
   except NeedInput as req:
     PENDING_LC[peer_id] = {
-      "code": normalized_code,
+      "code": normalized,
       "inputs": preset_inputs,
       "waiting": req.var_name,
       "extra_defs": extra_defs or {},
@@ -114,11 +113,10 @@ def _eval_vk_lambda(raw_code: str, preset_inputs: dict[str, str], peer_id: int, 
     PENDING_LC.pop(peer_id, None)
     return f"Error: {exc}"
 
-def _start_newenv(raw_args: str, user_id: int, peer_id: int) -> str:
-  if not _is_allowed_context(user_id, peer_id):
+def _start_newenv(raw_args: str, uid: int, pid: int) -> str:
+  if not _allowed(uid, pid):
     return "⛔ Available only in subcommunity chats or your own DM."
-  _purge_expired()
-
+  _purge()
   text = module.normalize_lambda(raw_args).strip()
   if not text:
     return "Usage: /newenv <name_or_/name> = <stmt1>; <stmt2>; ..."
@@ -139,8 +137,7 @@ def _start_newenv(raw_args: str, user_id: int, peer_id: int) -> str:
     return "Error: Command name must be letters/digits (with optional leading '/')."
 
   if expr_src == "nil":
-    removed = CUSTOM_ENV.pop((peer_id, trigger), None)
-    return f"🗑️ Deleted {trigger}." if removed else f"{trigger} does not exist."
+    return f"🗑️ Deleted {trigger}." if CUSTOM_ENV.pop((pid, trigger), None) else f"{trigger} does not exist."
 
   try:
     stmts = [s.strip() for s in expr_src.split(";") if s.strip()]
@@ -157,11 +154,11 @@ def _start_newenv(raw_args: str, user_id: int, peer_id: int) -> str:
   except Exception as exc:
     return f"Error in expression: {exc}"
 
-  PENDING_NEWENV[(user_id, peer_id)] = {"trigger": trigger, "env_key": env_key, "code": expr_src}
+  PENDING_NEWENV[(uid, pid)] = {"trigger": trigger, "env_key": env_key, "code": expr_src}
   return f"⏳ How many hours should {trigger} live? (1–24)"
 
-def _finish_newenv(reply_text: str, user_id: int, peer_id: int) -> str:
-  pending = PENDING_NEWENV.get((user_id, peer_id))
+def _finish_newenv(reply_text: str, uid: int, pid: int) -> str:
+  pending = PENDING_NEWENV.get((uid, pid))
   if not pending:
     return ""
   try:
@@ -171,32 +168,34 @@ def _finish_newenv(reply_text: str, user_id: int, peer_id: int) -> str:
   if not (1 <= hours <= 24):
     return "Hours must be between 1 and 24."
 
-  PENDING_NEWENV.pop((user_id, peer_id), None)
-  CUSTOM_ENV[(peer_id, pending["trigger"])] = {
+  PENDING_NEWENV.pop((uid, pid), None)
+  CUSTOM_ENV[(pid, pending["trigger"])] = {
     "env_key": pending["env_key"],
     "code": pending["code"],
     "expires_at": time.time() + hours * 3600,
-    "created_by": user_id,
+    "created_by": uid,
   }
-  scope = "this subcommunity" if peer_id > 2_000_000_000 else "your DM"
-  return f"✅ Saved {pending['trigger']} for {hours}h (in {scope})."
+  return f"✅ Saved {pending['trigger']} for {hours}h (in {'this subcommunity' if pid > 2_000_000_000 else 'your DM'})."
 
-def _match_custom_cmd(text: str, user_id: int, peer_id: int) -> tuple[dict, str] | None:
-  if not _is_allowed_context(user_id, peer_id):
+def _match_cmd(text: str, uid: int, pid: int) -> tuple[dict, str] | None:
+  if not _allowed(uid, pid):
     return None
-  _purge_expired()
-  clean = text.strip()
-  if not clean:
+  _purge()
+  parts = text.strip().split(None, 1)
+  if not parts:
     return None
-  parts = clean.split(None, 1)
-  trigger = parts[0].lower()
-  entry = CUSTOM_ENV.get((peer_id, trigger))
-  if not entry:
-    return None
-  arg_str = parts[1].strip() if len(parts) > 1 else ""
-  return entry, arg_str
+  entry = CUSTOM_ENV.get((pid, parts[0].lower()))
+  return (entry, parts[1].strip() if len(parts) > 1 else "") if entry else None
 
 async def registerhandlers(bot: Bot):
+  bot.on.message(func=lambda m: m.from_id > 0 and (m.text or "").strip().lower() == "/battery")(
+    lambda m: f(m.answer(_battery_msg()))
+  )
+
+  bot.on.message(func=lambda m: _battery_dead() and m.from_id > 0)(
+    lambda m: f(m.answer("🪫 Battery dead (25h elapsed). Owner must restart the bot to recharge!"))
+  )
+
   bot.on.message(func=lambda m: (m.text or "").startswith("/newenv"))(
     lambda m: f(m.answer(_start_newenv((m.text or "")[7:], m.from_id, m.peer_id)))
   )
@@ -205,30 +204,20 @@ async def registerhandlers(bot: Bot):
     lambda m: f(m.answer(_finish_newenv(m.text or "", m.from_id, m.peer_id)))
   )
 
-  bot.on.message(func=lambda m: _match_custom_cmd(m.text or "", m.from_id, m.peer_id) is not None)(
+  bot.on.message(func=lambda m: _match_cmd(m.text or "", m.from_id, m.peer_id) is not None)(
     lambda m: (
       lambda entry, arg_str: f(
-        m.answer(
-          _eval_vk_lambda(
-            _build_callable_program(entry["code"], arg_str),
-            {},
-            m.peer_id,
-            extra_defs=_chat_extra_defs(m.peer_id),
-          )
-        )
+        m.answer(_eval_lc(_callable_prog(entry["code"], arg_str), {}, m.peer_id, extra_defs=_extra_defs(m.peer_id)))
       )
-    )(*_match_custom_cmd(m.text or "", m.from_id, m.peer_id))
+    )(*_match_cmd(m.text or "", m.from_id, m.peer_id))
   )
 
   bot.on.message(func=lambda m: m.peer_id in PENDING_LC and m.from_id > 0 and not (m.text or "").startswith("/"))(
     lambda m: f(
       m.answer(
-        _eval_vk_lambda(
+        _eval_lc(
           PENDING_LC[m.peer_id]["code"],
-          {
-            **PENDING_LC[m.peer_id]["inputs"],
-            PENDING_LC[m.peer_id]["waiting"]: (m.text or "").strip(),
-          },
+          {**PENDING_LC[m.peer_id]["inputs"], PENDING_LC[m.peer_id]["waiting"]: (m.text or "").strip()},
           m.peer_id,
           extra_defs=PENDING_LC[m.peer_id].get("extra_defs"),
         )
@@ -238,23 +227,8 @@ async def registerhandlers(bot: Bot):
 
   bot.on.message(func=lambda m: m.from_id > 0 and _looks_like_lambda(m.text or ""))(
     lambda m: f(
-      m.answer(
-        _eval_vk_lambda(
-          m.text or "",
-          {},
-          m.peer_id,
-          extra_defs=_chat_extra_defs(m.peer_id) if _is_allowed_context(m.from_id, m.peer_id) else {},
-        )
-      )
+      m.answer(_eval_lc(m.text or "", {}, m.peer_id, extra_defs=_extra_defs(m.peer_id) if _allowed(m.from_id, m.peer_id) else {}))
     )
   )
-  bot.on.message(text="/timer <mins>")(
-    lambda m, mins: (
-        f(m.answer(f"Timer set for {mins} min.")),
-        asyncio.get_running_loop().call_later(
-            float(mins) * 60,
-            lambda: f(m.answer(f"Time's up ({mins} min)!"))
-        )
-    ) if mins.replace(".", "", 1).isdigit() else f(m.answer("Usage: /timer 10"))
-  )
+
 
