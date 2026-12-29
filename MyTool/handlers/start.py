@@ -14,7 +14,7 @@ PENDING_LC: dict[int, dict] = {}
 PENDING_NEWENV: dict[tuple[int, int], dict] = {}
 CUSTOM_ENV: dict[tuple[int, str], dict] = {}
 
-BATTERY_DURATION = 25 * 3600  # 25 hours in seconds
+BATTERY_DURATION = 25 * 3600
 BATTERY_START = time.time()
 
 _battery_rem = lambda: max(0.0, BATTERY_DURATION - (time.time() - BATTERY_START))
