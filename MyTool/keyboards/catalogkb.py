@@ -5,6 +5,7 @@ from vkbottle import Bot, Keyboard, KeyboardButtonColor, Text
 from vkbottle.bot import Message
 from asyncio import create_task as f
 from vkbottle import BaseStateGroup as State
+import requests as api
 
 warning = "Coming soon. You can set up commands manually with /newenv if you'd like to use early (note: text only)."
 
@@ -13,22 +14,21 @@ class input(State):
     
 async def register_handlers(bot: Bot):
     KBENV = [
-        "games", "education", "podcast", "design", "vklambda_help"
+        "games", "education", "podcast", "design", "vklambda_help", "dog"
     ]
     kb = Keyboard()
     
     for i in KBENV:
-        counter = KBENV.index(i)-1
+        counter = KBENV.index(i)+1
         if counter % 2 == 1 and counter != 5:
             kb.add(Text(i, payload={"action": "category", "value": i}))
         elif counter==5:
             kb.row()
             kb.add(Text(i, payload={"action": "category", "value": i}))
-            kb.row()
         else:
             kb.add(Text(i, payload={"action": "category", "value": i}))
             kb.row()
-
+    kb.row()
     kb.add(Text("back"), color=KeyboardButtonColor.NEGATIVE)
     MAINKB = kb.get_json()
     @bot.on.message(text=["hello", "Hello"])
@@ -51,7 +51,11 @@ async def register_handlers(bot: Bot):
                     else (
                         f(m.answer(warning))
                         if category == "vklambda_help"
-                        else f(m.answer("Unknown category."))
+                        else (
+                            f(m.answer(f"![]({api.get('https://dog.ceo/api/breeds/image/random').json()['message']})"))
+                            if category == "dog"
+                            else None
+                            )
                         )
                     )
                 )

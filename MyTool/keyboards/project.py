@@ -4,6 +4,8 @@ sys.path.append(str(Path(__file__).parent.parent))
 from vkbottle import Bot, Keyboard, KeyboardButtonColor, Text
 from vkbottle.bot import Message
 from asyncio import create_task as f
+import requests as api
+
 
 async def registerhandlers(bot: Bot):
     kb = Keyboard(one_time=False, inline=False)
