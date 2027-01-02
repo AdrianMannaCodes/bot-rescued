@@ -14,15 +14,15 @@ class input(State):
     
 async def register_handlers(bot: Bot):
     KBENV = [
-        "games", "education", "podcast", "design", "vklambda_help", "dog"
+        "games", "education", "podcast", "design", "vklambda_help", "dog", "weather"
     ]
     kb = Keyboard()
     
     for i in KBENV:
         counter = KBENV.index(i)+1
-        if counter % 2 == 1 and counter != 5:
+        if counter % 2 == 1 and i != KBENV[-1]:
             kb.add(Text(i, payload={"action": "category", "value": i}))
-        elif counter==5:
+        elif i == KBENV[-1]:
             kb.row()
             kb.add(Text(i, payload={"action": "category", "value": i}))
         else:
@@ -52,9 +52,13 @@ async def register_handlers(bot: Bot):
                         f(m.answer(warning))
                         if category == "vklambda_help"
                         else (
-                            f(m.answer(f"![]({api.get('https://dog.ceo/api/breeds/image/random').json()['message']})"))
+                            f(m.answer(f"{api.get('https://dog.ceo/api/breeds/image/random').json()['message']}"))
                             if category == "dog"
-                            else None
+                            else (
+                                f(m.answer(f"{api.get('https://wttr.in/kolkata?format=4').text}"))
+                                if category == "weather"
+                                else None
+                                )
                             )
                         )
                     )
@@ -62,8 +66,3 @@ async def register_handlers(bot: Bot):
             )
         )
     )
-
-    
-    
-
-
